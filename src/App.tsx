@@ -1075,7 +1075,7 @@ export default function App() {
         '--site-accent': siteSettings.themeAccentColor,
         '--site-panel': siteSettings.themePanelColor,
       } as React.CSSProperties}
-      className={`retro-desktop min-h-screen flex flex-col font-sans antialiased selection:bg-blue-200 selection:text-black ${communityChatOpen ? 'lg:pr-[320px]' : ''}`}
+      className="retro-desktop min-h-screen flex flex-col font-sans antialiased selection:bg-blue-200 selection:text-black lg:pr-[320px]"
     >
       <Navbar
         siteSettings={siteSettings}

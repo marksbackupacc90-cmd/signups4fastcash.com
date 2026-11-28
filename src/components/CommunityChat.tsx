@@ -30,6 +30,8 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
 }) => {
   const [internalOpen, setInternalOpen] = useState(false);
   const open = isOpen ?? internalOpen;
+  const [desktopDocked, setDesktopDocked] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
+  const visible = open || (persistent && desktopDocked);
   const setOpen = useCallback((next: boolean) => {
     if (isOpen === undefined) setInternalOpen(next);
     onOpenChange?.(next);
@@ -65,6 +67,13 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   const displayName = username ? `@${username}` : 'Guest';
 
   useEffect(() => {
+    const mediaQuery = window.matchMedia('(min-width: 1024px)');
+    const updateDesktopDocked = () => setDesktopDocked(mediaQuery.matches);
+    mediaQuery.addEventListener('change', updateDesktopDocked);
+    return () => mediaQuery.removeEventListener('change', updateDesktopDocked);
+  }, []);
+
+  useEffect(() => {
     if (!persistent) return;
     const openRps = () => {
       setSection('rps');
@@ -97,9 +106,9 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!visible) return;
     scrollToLatest();
-  }, [open, section, messages.length, directMessages.length]);
+  }, [visible, section, messages.length, directMessages.length]);
 
   useEffect(() => {
     if (!userId) return;
@@ -246,12 +255,12 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
       ref={chatMenuRef}
       id="community-chat-panel"
       className={persistent
-        ? (open
-          ? 'fixed inset-0 z-[60] flex h-dvh w-full flex-col border-l border-violet-400/20 bg-[#0d0f14] shadow-[-18px_0_48px_rgba(0,0,0,0.35)] animate-in slide-in-from-right duration-200 sm:left-auto sm:w-[320px]'
+        ? (visible
+          ? 'fixed inset-0 z-[60] flex h-dvh w-full flex-col border-l border-violet-400/20 bg-[#0d0f14] shadow-[-18px_0_48px_rgba(0,0,0,0.35)] animate-in slide-in-from-right duration-200 sm:left-auto sm:w-[320px] lg:top-16 lg:bottom-0 lg:h-auto lg:w-[320px]'
           : 'fixed bottom-5 right-5 z-40 inline-block')
         : 'fixed bottom-5 right-5 z-40 inline-block'}
     >
-      {open && (
+      {visible && (
         <section className={persistent ? 'flex h-full w-full flex-col overflow-hidden bg-[#0d0f14]' : 'absolute bottom-full right-0 z-50 mb-2 flex h-[40rem] max-h-[78vh] w-[min(22rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-violet-400/25 bg-[#0d1724] shadow-2xl'}>
           <div className="flex items-center justify-between border-b border-white/[0.08] bg-[#0e121a] px-3 py-2.5">
             <div>
@@ -270,7 +279,7 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
               </div>
             </div>
             {(open || !persistent) && (
-              <button type="button" onClick={() => setOpen(false)} className="rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-[#f1e6cf]" aria-label="Close community chat">
+              <button type="button" onClick={() => setOpen(false)} className="rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-[#f1e6cf] lg:hidden" aria-label="Close community chat">
                 <X className="h-4 w-4" />
               </button>
             )}

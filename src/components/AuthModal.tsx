@@ -84,45 +84,52 @@ export const AuthModal: React.FC<AuthModalProps> = ({ user, onUserChange, openRe
   const signIn = async () => {
     setError('');
     setFieldErrors({});
+    const popup = window.open('about:blank', 'sfc-google-signin', 'width=520,height=650');
+    if (!popup) {
+      setError('Please allow pop-ups to sign in with Google.');
+      return;
+    }
+    setAuthPopup(popup);
+
     try {
       const device = await createDeviceFingerprint();
       document.cookie = `sfc_device_fingerprint=${encodeURIComponent(device.hash)}; path=/; max-age=2592000; SameSite=Lax${window.location.protocol === 'https:' ? '; Secure' : ''}`;
     } catch {
       // Continue with Google sign-in if fingerprint capture is unavailable.
     }
-    const popup = window.open('/api/auth/google', 'sfc-google-signin', 'width=520,height=650');
-    if (!popup) setError('Please allow pop-ups to sign in with Google.');
-    else {
-      setAuthPopup(popup);
-      let closedChecks = 0;
-      const poll = window.setInterval(async () => {
-        try {
-          const authenticated = await loadAuthenticatedUser();
-          if (authenticated) {
-            window.clearInterval(poll);
-            setAuthPopup(null);
-          } else if (popup.closed && closedChecks >= 8) {
-            window.clearInterval(poll);
-            setAuthPopup(null);
-            setError('Google sign-in did not create a session. Please try again.');
-          } else if (popup.closed) {
-            closedChecks += 1;
-          }
-        } catch {
-          if (popup.closed && closedChecks >= 8) {
-            window.clearInterval(poll);
-            setAuthPopup(null);
-            setError('Could not load your account.');
-          } else if (popup.closed) {
-            closedChecks += 1;
-          }
-        }
-      }, 700);
-      window.setTimeout(() => {
-        if (!popup.closed && !user) return;
-        window.clearInterval(poll);
-      }, 10 * 60 * 1000);
+    if (popup.closed) {
+      setAuthPopup(null);
+      return;
     }
+    popup.location.href = '/api/auth/google';
+    let closedChecks = 0;
+    const poll = window.setInterval(async () => {
+      try {
+        const authenticated = await loadAuthenticatedUser();
+        if (authenticated) {
+          window.clearInterval(poll);
+          setAuthPopup(null);
+        } else if (popup.closed && closedChecks >= 8) {
+          window.clearInterval(poll);
+          setAuthPopup(null);
+          setError('Google sign-in did not create a session. Please try again.');
+        } else if (popup.closed) {
+          closedChecks += 1;
+        }
+      } catch {
+        if (popup.closed && closedChecks >= 8) {
+          window.clearInterval(poll);
+          setAuthPopup(null);
+          setError('Could not load your account.');
+        } else if (popup.closed) {
+          closedChecks += 1;
+        }
+      }
+    }, 700);
+    window.setTimeout(() => {
+      if (!popup.closed && !user) return;
+      window.clearInterval(poll);
+    }, 10 * 60 * 1000);
   };
 
   const submitCredentials = async (event: React.FormEvent) => {

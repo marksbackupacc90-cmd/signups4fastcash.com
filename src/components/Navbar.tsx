@@ -179,7 +179,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             type="button"
             data-community-chat-trigger
             onClick={onOpenCommunityChat}
-            className="retro-button focus-ring inline-flex h-9 items-center gap-1.5 rounded-md border border-violet-300/25 px-2.5 text-xs font-semibold text-violet-100 hover:bg-violet-300/10 sm:px-3"
+            className="retro-button focus-ring inline-flex h-9 items-center gap-1.5 rounded-md border border-violet-300/25 px-2.5 text-xs font-semibold text-violet-100 hover:bg-violet-300/10 sm:px-3 lg:hidden"
             aria-label="Open community chat"
             aria-expanded={communityChatOpen}
             aria-controls="community-chat-panel"
