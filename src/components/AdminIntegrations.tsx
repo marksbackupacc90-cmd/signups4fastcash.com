@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { formatEasternDateTime } from '../utils/time';
 
 interface ProviderCredential {
   providerSlug: string;
@@ -179,7 +180,7 @@ export const AdminIntegrations: React.FC = () => {
               <li key={`${credential.providerSlug}:${credential.credentialSlug}`} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                 <div>
                   <p className="text-sm font-semibold text-white">{credential.providerName} <span className="text-zinc-400">/ {credential.credentialName}</span></p>
-                  <p className="mt-1 text-xs text-zinc-500">Saved {new Date(credential.updatedAt).toLocaleString()} · secret hidden</p>
+                  <p className="mt-1 text-xs text-zinc-500">Saved {formatEasternDateTime(credential.updatedAt)} · secret hidden</p>
                 </div>
                 <button type="button" onClick={() => void deleteCredential(credential)} className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-rose-300/20 px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-300/10">
                   <Trash2 className="h-3.5 w-3.5" /> Delete

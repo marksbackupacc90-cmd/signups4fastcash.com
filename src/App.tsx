@@ -58,10 +58,11 @@ function shuffleOfferIds(offers: Offer[]) {
 export default function App() {
   const recordingMode = new URLSearchParams(window.location.search).get('recording') === '1';
   const authModeParam = new URLSearchParams(window.location.search).get('auth');
+  const pvpInviteId = new URLSearchParams(window.location.search).get('pvp');
   const isRegistrationRoute = window.location.pathname.replace(/\/+$/, '') === '/register';
   const isSupportRoute = window.location.pathname.replace(/\/+$/, '') === '/support';
   const isOfferRoute = /^\/offers\/[^/]+\/?$/.test(window.location.pathname);
-  const [activeTab, setActiveTab] = useState<AppSection>('offers');
+  const [activeTab, setActiveTab] = useState<AppSection>(pvpInviteId ? 'games' : 'offers');
   const [liveOffers, setLiveOffers] = useState<Offer[]>(() => {
     const saved = localStorage.getItem('signups4fastcash_offers');
     if (saved) {
@@ -1075,7 +1076,7 @@ export default function App() {
         '--site-accent': siteSettings.themeAccentColor,
         '--site-panel': siteSettings.themePanelColor,
       } as React.CSSProperties}
-      className="retro-desktop min-h-screen flex flex-col font-sans antialiased selection:bg-blue-200 selection:text-black lg:pr-[320px]"
+      className="retro-desktop min-h-screen flex flex-col font-sans antialiased selection:bg-blue-200 selection:text-black lg:pr-[340px]"
     >
       <Navbar
         siteSettings={siteSettings}
@@ -1099,7 +1100,6 @@ export default function App() {
         shareCopied={shareCopied}
         onOpenFinder={() => setOfferFinderOpen(true)}
         onOpenNewsletter={() => setIsNewsletterOpen(true)}
-        onOpenTrackingCheck={() => setTrackingCheckOpen(true)}
         notifications={notifications}
         onToggleNotificationRead={(notification) => void handleToggleNotificationRead(notification)}
         onAccount={() => setAccountOpen(true)}
@@ -1128,6 +1128,7 @@ export default function App() {
 
       <AppSidebar
         activeTab={activeTab}
+        onOpenTrackingCheck={() => setTrackingCheckOpen(true)}
         showAdmin={isAdminUnlocked || canAccessAdmin}
         onSelect={(section) => {
           if (section !== 'admin') {
@@ -1215,6 +1216,7 @@ export default function App() {
         {activeTab === 'games' && (
           <GamesPanel
             signedIn={Boolean(authUser)}
+            inviteLobbyId={pvpInviteId}
             onSignIn={() => {
               setAuthModalMode('signin');
               setAuthOpenRequest((request) => request + 1);

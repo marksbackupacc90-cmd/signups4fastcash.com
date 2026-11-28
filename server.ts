@@ -246,8 +246,10 @@ type RpsLobbyRow = {
   id: string;
   player1_id: string;
   player2_id: string | null;
+  player1_username?: string | null;
   wager_amount: string;
   wager_currency: RpsWagerCurrency;
+  best_of: 1 | 3 | 5;
   state: 'waiting' | 'active' | 'completed';
   ended_reason: 'settled' | 'expired' | null;
   created_at: Date;
@@ -1295,6 +1297,10 @@ export function parseRpsWager(amount: unknown, currency: unknown): RpsWager | nu
     amount: currency === 'cash' ? units / 100 : units,
     units,
   };
+}
+
+export function parseRpsBestOf(value: unknown): 1 | 3 | 5 | null {
+  return value === 1 || value === 3 || value === 5 ? value : null;
 }
 
 export function calculateRpsPvpRakeUnits(poolUnits: number) {
@@ -2887,6 +2893,7 @@ async function initializeOfferStore() {
       player2_id TEXT REFERENCES users(id) ON DELETE RESTRICT,
       wager_amount NUMERIC(12, 2) NOT NULL CHECK (wager_amount > 0),
       wager_currency TEXT NOT NULL CHECK (wager_currency IN ('points', 'cash')),
+      best_of SMALLINT NOT NULL DEFAULT 1 CHECK (best_of IN (1, 3, 5)),
       state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'active', 'completed')),
       ended_reason TEXT CHECK (ended_reason IN ('settled', 'expired') OR ended_reason IS NULL),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -2898,6 +2905,22 @@ async function initializeOfferStore() {
     )
   `);
   await database.query(`ALTER TABLE rps_lobbies ADD COLUMN IF NOT EXISTS ended_reason TEXT`);
+  await database.query(`ALTER TABLE rps_lobbies ADD COLUMN IF NOT EXISTS best_of SMALLINT NOT NULL DEFAULT 1`);
+  await database.query(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'rps_lobbies_best_of_check'
+          AND conrelid = 'rps_lobbies'::regclass
+      ) THEN
+        ALTER TABLE rps_lobbies
+        ADD CONSTRAINT rps_lobbies_best_of_check CHECK (best_of IN (1, 3, 5));
+      END IF;
+    END
+    $$
+  `);
   await database.query(`
     CREATE TABLE IF NOT EXISTS rps_lobby_moves (
       lobby_id UUID NOT NULL REFERENCES rps_lobbies(id) ON DELETE CASCADE,
@@ -2915,7 +2938,8 @@ async function initializeOfferStore() {
   await database.query(`
     CREATE TABLE IF NOT EXISTS rps_matches (
       id UUID PRIMARY KEY,
-      lobby_id UUID NOT NULL UNIQUE,
+      lobby_id UUID NOT NULL,
+      round_number INTEGER NOT NULL DEFAULT 1 CHECK (round_number > 0),
       player1_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
       player2_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
       player1_choice TEXT NOT NULL CHECK (player1_choice IN ('rock', 'paper', 'scissors')),
@@ -2933,6 +2957,12 @@ async function initializeOfferStore() {
         REFERENCES rps_lobbies (id, player1_id, player2_id) ON DELETE RESTRICT,
       UNIQUE (id, winner_id)
     )
+  `);
+  await database.query(`ALTER TABLE rps_matches DROP CONSTRAINT IF EXISTS rps_matches_lobby_id_key`);
+  await database.query(`ALTER TABLE rps_matches ADD COLUMN IF NOT EXISTS round_number INTEGER NOT NULL DEFAULT 1`);
+  await database.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS rps_matches_lobby_round_idx
+    ON rps_matches (lobby_id, round_number)
   `);
   await database.query(`
     CREATE INDEX IF NOT EXISTS rps_matches_players_completed_at_idx
@@ -3771,21 +3801,38 @@ async function insertRpsWalletTransaction(
 
 async function loadRpsLobbyState(client: PoolClient, lobbyId: string, userId: string) {
   const lobbyResult = await client.query<RpsLobbyRow>(
-    `SELECT id, player1_id, player2_id, wager_amount, wager_currency, state, ended_reason, created_at
-     FROM rps_lobbies
-     WHERE id = $1`,
+    `SELECT lobbies.id, lobbies.player1_id, lobbies.player2_id, lobbies.wager_amount,
+            lobbies.wager_currency, lobbies.best_of, lobbies.state, lobbies.ended_reason,
+            lobbies.created_at, users.username AS player1_username
+     FROM rps_lobbies AS lobbies
+     JOIN users ON users.id = lobbies.player1_id
+     WHERE lobbies.id = $1`,
     [lobbyId],
   );
   const lobby = lobbyResult.rows[0];
-  if (!lobby || (lobby.player1_id !== userId && lobby.player2_id !== userId)) return null;
+  if (!lobby) return null;
+  const isParticipant = lobby.player1_id === userId || lobby.player2_id === userId;
+  const joinable = !isParticipant && lobby.state === 'waiting';
+  if (!isParticipant && !joinable) return null;
 
   const opponentId = lobby.player1_id === userId ? lobby.player2_id : lobby.player1_id;
-  const moves = await client.query<{ user_id: string; choice: RpsChoice }>(
-    'SELECT user_id, choice FROM rps_lobby_moves WHERE lobby_id = $1',
-    [lobbyId],
-  );
+  const moves = isParticipant
+    ? await client.query<{ user_id: string; choice: RpsChoice }>(
+      'SELECT user_id, choice FROM rps_lobby_moves WHERE lobby_id = $1',
+      [lobbyId],
+    )
+    : { rows: [] as Array<{ user_id: string; choice: RpsChoice }> };
   const ownMove = moves.rows.find((move) => move.user_id === userId);
   const opponentMoveSubmitted = Boolean(opponentId && moves.rows.some((move) => move.user_id === opponentId));
+  const roundsResult = await client.query<{ rounds_played: number; player1_wins: number; player2_wins: number }>(
+    `SELECT COUNT(*)::int AS rounds_played,
+            COUNT(*) FILTER (WHERE outcome = 'player1')::int AS player1_wins,
+            COUNT(*) FILTER (WHERE outcome = 'player2')::int AS player2_wins
+     FROM rps_matches
+     WHERE lobby_id = $1`,
+    [lobbyId],
+  );
+  const rounds = roundsResult.rows[0] || { rounds_played: 0, player1_wins: 0, player2_wins: 0 };
   const state = {
     lobby: {
       id: lobby.id,
@@ -3793,24 +3840,34 @@ async function loadRpsLobbyState(client: PoolClient, lobbyId: string, userId: st
       endedReason: lobby.ended_reason,
       wagerAmount: Number(lobby.wager_amount),
       currency: lobby.wager_currency,
+      bestOf: lobby.best_of,
       createdAt: new Date(lobby.created_at).toISOString(),
+      hostUsername: lobby.player1_username || 'Player',
     },
+    isParticipant,
+    isPlayer1: isParticipant && lobby.player1_id === userId,
+    joinable,
+    roundsPlayed: rounds.rounds_played,
+    player1Wins: rounds.player1_wins,
+    player2Wins: rounds.player2_wins,
     yourChoice: ownMove?.choice || null,
     opponentMoveSubmitted,
   };
-  if (lobby.state !== 'completed') return state;
 
   const matchResult = await client.query<{
     id: string;
+    round_number: number;
     player1_choice: RpsChoice;
     player2_choice: RpsChoice;
     winner_id: string | null;
     outcome: 'player1' | 'player2' | 'draw';
     completed_at: Date;
   }>(
-    `SELECT id, player1_choice, player2_choice, winner_id, outcome, completed_at
+    `SELECT id, round_number, player1_choice, player2_choice, winner_id, outcome, completed_at
      FROM rps_matches
-     WHERE lobby_id = $1`,
+     WHERE lobby_id = $1
+     ORDER BY round_number DESC
+     LIMIT 1`,
     [lobbyId],
   );
   const match = matchResult.rows[0];
@@ -3821,16 +3878,16 @@ async function loadRpsLobbyState(client: PoolClient, lobbyId: string, userId: st
   );
   return {
     ...state,
-    opponentMoveSubmitted: true,
     match: {
       id: match.id,
+      roundNumber: match.round_number,
       player1Choice: match.player1_choice,
       player2Choice: match.player2_choice,
       winnerId: match.winner_id,
       outcome: match.outcome,
       poolAmount: ledgerResult.rows[0]
         ? Number(ledgerResult.rows[0].pool_amount)
-        : Number(lobby.wager_amount) * 2,
+        : 0,
       rakeAmount: ledgerResult.rows[0] ? Number(ledgerResult.rows[0].rake_amount) : 0,
       completedAt: new Date(match.completed_at).toISOString(),
     },
@@ -3862,61 +3919,84 @@ async function settleRpsLobbyMatch(
   const outcome = player1Result === 'draw'
     ? 'draw'
     : player1Result === 'win' ? 'player1' : 'player2';
-  const winnerId = outcome === 'player1'
+  const roundWinnerId = outcome === 'player1'
     ? lobby.player1_id
     : outcome === 'player2' ? lobby.player2_id : null;
+  const priorRounds = await client.query<{ rounds_played: number; player1_wins: number; player2_wins: number }>(
+    `SELECT COUNT(*)::int AS rounds_played,
+            COUNT(*) FILTER (WHERE outcome = 'player1')::int AS player1_wins,
+            COUNT(*) FILTER (WHERE outcome = 'player2')::int AS player2_wins
+     FROM rps_matches
+     WHERE lobby_id = $1`,
+    [lobby.id],
+  );
+  const priorScore = priorRounds.rows[0] || { rounds_played: 0, player1_wins: 0, player2_wins: 0 };
+  const roundNumber = priorScore.rounds_played + 1;
+  const player1Wins = priorScore.player1_wins + (outcome === 'player1' ? 1 : 0);
+  const player2Wins = priorScore.player2_wins + (outcome === 'player2' ? 1 : 0);
+  const winsNeeded = Math.ceil(lobby.best_of / 2);
+  const seriesComplete = roundNumber >= lobby.best_of || player1Wins >= winsNeeded || player2Wins >= winsNeeded;
+  const winnerId = seriesComplete
+    ? player1Wins === player2Wins
+      ? null
+      : player1Wins > player2Wins ? lobby.player1_id : lobby.player2_id
+    : null;
   const poolUnits = wager.units * 2;
-  const rakeUnits = winnerId ? calculateRpsPvpRakeUnits(poolUnits) : 0;
-  const payoutUnits = winnerId ? poolUnits - rakeUnits : 0;
+  const rakeUnits = seriesComplete && winnerId ? calculateRpsPvpRakeUnits(poolUnits) : 0;
+  const payoutUnits = seriesComplete && winnerId ? poolUnits - rakeUnits : 0;
   const userIds = [lobby.player1_id, lobby.player2_id];
-  const locked = await lockRpsPlayerBalances(client, userIds, wager.currency, false);
-  if (locked.error) return { error: locked.error };
 
-  if (winnerId) {
-    const winnerBalance = locked.balances.get(winnerId);
-    const maximum = wager.currency === 'cash' ? RPS_MAX_CASH_BALANCE_CENTS : RPS_MAX_POINTS_BALANCE;
-    if (winnerBalance === undefined || winnerBalance + payoutUnits > maximum) {
-      return { error: 'The winner wallet cannot accept the match payout yet.' };
+  if (seriesComplete) {
+    const locked = await lockRpsPlayerBalances(client, userIds, wager.currency, false);
+    if (locked.error) return { error: locked.error };
+    if (winnerId) {
+      const winnerBalance = locked.balances.get(winnerId);
+      const maximum = wager.currency === 'cash' ? RPS_MAX_CASH_BALANCE_CENTS : RPS_MAX_POINTS_BALANCE;
+      if (winnerBalance === undefined || winnerBalance + payoutUnits > maximum) {
+        return { error: 'The winner wallet cannot accept the match payout yet.' };
+      }
     }
   }
 
   const matchId = randomUUID();
   await client.query(
     `INSERT INTO rps_matches
-      (id, lobby_id, player1_id, player2_id, player1_choice, player2_choice, winner_id, outcome)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      (id, lobby_id, round_number, player1_id, player2_id, player1_choice, player2_choice, winner_id, outcome)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
     [
       matchId,
       lobby.id,
+      roundNumber,
       lobby.player1_id,
       lobby.player2_id,
       player1Move.choice,
       player2Move.choice,
-      winnerId,
+      roundWinnerId,
       outcome,
     ],
   );
 
-  for (const playerId of userIds) {
-    const isWinner = playerId === winnerId;
-    const adjustment = outcome === 'draw'
-      ? wager.units
-      : isWinner ? payoutUnits : 0;
-    if (!adjustment) continue;
-    const updatedBalance = await updateRpsWallet(client, playerId, wager.currency, adjustment);
-    if (updatedBalance === null) return { error: 'A player wallet cannot accept the match settlement.' };
-    const transactionType = outcome === 'draw' ? 'PVP_DRAW' : 'PVP_WIN';
-    const transactionPurpose = outcome === 'draw' ? 'refund' : 'payout';
-    await insertRpsWalletTransaction(
-      client,
-      playerId,
-      adjustment,
-      transactionType,
-      `pvp-rps:${lobby.id}:${transactionPurpose}:${playerId}`,
-    );
+  if (seriesComplete) {
+    for (const playerId of userIds) {
+      const adjustment = winnerId
+        ? playerId === winnerId ? payoutUnits : 0
+        : wager.units;
+      if (!adjustment) continue;
+      const updatedBalance = await updateRpsWallet(client, playerId, wager.currency, adjustment);
+      if (updatedBalance === null) return { error: 'A player wallet cannot accept the match settlement.' };
+      const transactionType = winnerId ? 'PVP_WIN' : 'PVP_DRAW';
+      const transactionPurpose = winnerId ? 'payout' : 'refund';
+      await insertRpsWalletTransaction(
+        client,
+        playerId,
+        adjustment,
+        transactionType,
+        `pvp-rps:${lobby.id}:${transactionPurpose}:${playerId}`,
+      );
+    }
   }
 
-  if (winnerId) {
+  if (seriesComplete && winnerId) {
     await client.query(
       `INSERT INTO rps_house_ledger
         (id, match_id, winner_id, currency, pool_amount, rake_rate_bps, rake_amount)
@@ -3933,26 +4013,32 @@ async function settleRpsLobbyMatch(
     );
   }
 
-  const completed = await client.query(
-    `UPDATE rps_lobbies
-     SET state = 'completed', ended_reason = 'settled', updated_at = NOW()
-     WHERE id = $1 AND state = 'active'`,
-    [lobby.id],
-  );
-  if (completed.rowCount !== 1) throw new Error(`RPS lobby ${lobby.id} was not active during settlement.`);
+  await client.query('DELETE FROM rps_lobby_moves WHERE lobby_id = $1', [lobby.id]);
+  if (seriesComplete) {
+    const completed = await client.query(
+      `UPDATE rps_lobbies
+       SET state = 'completed', ended_reason = 'settled', updated_at = NOW()
+       WHERE id = $1 AND state = 'active'`,
+      [lobby.id],
+    );
+    if (completed.rowCount !== 1) throw new Error(`RPS lobby ${lobby.id} was not active during settlement.`);
+  } else {
+    await client.query(`UPDATE rps_lobbies SET updated_at = NOW() WHERE id = $1`, [lobby.id]);
+  }
 
   const notifications: RpsSettlement['notifications'] = [];
-  for (const playerId of userIds) {
+  for (const playerId of seriesComplete ? userIds : []) {
     const isWinner = playerId === winnerId;
     const isLoser = winnerId !== null && !isWinner;
-    const title = outcome === 'draw'
-      ? 'PvP RPS match tied'
-      : `PvP RPS match ${isWinner ? 'won' : 'lost'}`;
-    const message = outcome === 'draw'
-      ? `The match tied. Your ${formatRpsWalletUnits(wager.currency, wager.units)} wager was returned.`
+    const title = winnerId === null
+      ? 'PvP RPS series tied'
+      : `PvP RPS series ${isWinner ? 'won' : 'lost'}`;
+    const score = `${player1Wins}-${player2Wins}`;
+    const message = winnerId === null
+      ? `The best-of-${lobby.best_of} series tied ${score}. Your ${formatRpsWalletUnits(wager.currency, wager.units)} wager was returned.`
       : isWinner
-        ? `You won the match and received ${formatRpsWalletUnits(wager.currency, payoutUnits)} after the 3% house rake.`
-        : isLoser ? `You lost the match. Your ${formatRpsWalletUnits(wager.currency, wager.units)} wager was used.` : '';
+        ? `You won the best-of-${lobby.best_of} series ${score} and received ${formatRpsWalletUnits(wager.currency, payoutUnits)} after the 3% house rake.`
+        : isLoser ? `You lost the best-of-${lobby.best_of} series ${score}. Your ${formatRpsWalletUnits(wager.currency, wager.units)} wager was used.` : '';
     notifications.push({
       userId: playerId,
       notification: await insertNotification(client, playerId, title, message, 'PVP_ALERT'),
@@ -3962,9 +4048,13 @@ async function settleRpsLobbyMatch(
   return {
     settlement: {
       matchId,
-      outcome,
+      outcome: seriesComplete
+        ? winnerId === null
+          ? 'draw'
+          : winnerId === lobby.player1_id ? 'player1' : 'player2'
+        : outcome,
       winnerId,
-      poolUnits,
+      poolUnits: seriesComplete ? poolUnits : 0,
       rakeUnits,
       notifications,
     },
@@ -3996,7 +4086,7 @@ async function expireStaleRpsLobbies() {
       try {
         await client.query('BEGIN');
         const lobbyResult = await client.query<RpsLobbyRow>(
-          `SELECT id, player1_id, player2_id, wager_amount, wager_currency, state, ended_reason, created_at
+          `SELECT id, player1_id, player2_id, wager_amount, wager_currency, best_of, state, ended_reason, created_at
            FROM rps_lobbies
            WHERE id = $1
              AND ((state = 'active' AND updated_at <= NOW() - INTERVAL '${RPS_ACTIVE_MATCH_TIMEOUT_MINUTES} minutes')
@@ -4256,11 +4346,13 @@ app.post('/api/v1/rps/lobbies', async (req, res) => {
   if (!user) return res.status(401).json({ error: 'Sign in before creating a PvP room.' });
   if (!database) return res.status(503).json({ error: 'PvP matchmaking requires the production account database.' });
   const wager = parseRpsWager(req.body?.wagerAmount, req.body?.currency);
+  const bestOf = parseRpsBestOf(req.body?.bestOf);
   if (!wager) {
     return res.status(400).json({
       error: 'Enter a valid wager: at least $0.50 or 50 points, using cash or points.',
     });
   }
+  if (!bestOf) return res.status(400).json({ error: 'Choose a best-of mode: 1, 3, or 5 rounds.' });
 
   let client: PoolClient;
   try {
@@ -4289,10 +4381,10 @@ app.post('/api/v1/rps/lobbies', async (req, res) => {
     const lobbyId = randomUUID();
     const lobby = await client.query<RpsLobbyRow>(
       `INSERT INTO rps_lobbies
-        (id, player1_id, wager_amount, wager_currency, state)
-       VALUES ($1, $2, $3, $4, 'waiting')
-       RETURNING id, player1_id, player2_id, wager_amount, wager_currency, state, ended_reason, created_at`,
-      [lobbyId, user.id, wager.amount, wager.currency],
+        (id, player1_id, wager_amount, wager_currency, best_of, state)
+       VALUES ($1, $2, $3, $4, $5, 'waiting')
+       RETURNING id, player1_id, player2_id, wager_amount, wager_currency, best_of, state, ended_reason, created_at`,
+      [lobbyId, user.id, wager.amount, wager.currency, bestOf],
     );
     await client.query('COMMIT');
     return res.status(201).json({
@@ -4301,6 +4393,7 @@ app.post('/api/v1/rps/lobbies', async (req, res) => {
         state: lobby.rows[0].state,
         wagerAmount: Number(lobby.rows[0].wager_amount),
         currency: lobby.rows[0].wager_currency,
+        bestOf: lobby.rows[0].best_of,
         createdAt: new Date(lobby.rows[0].created_at).toISOString(),
       },
     });
@@ -4323,9 +4416,11 @@ app.get('/api/v1/rps/lobbies', async (req, res) => {
       username: string | null;
       wager_amount: string;
       wager_currency: RpsWagerCurrency;
+      best_of: 1 | 3 | 5;
       created_at: Date;
     }>(
-      `SELECT lobbies.id, users.username, lobbies.wager_amount, lobbies.wager_currency, lobbies.created_at
+      `SELECT lobbies.id, users.username, lobbies.wager_amount, lobbies.wager_currency,
+              lobbies.best_of, lobbies.created_at
        FROM rps_lobbies AS lobbies
        JOIN users ON users.id = lobbies.player1_id
        WHERE lobbies.state = 'waiting' AND lobbies.player1_id <> $1
@@ -4339,12 +4434,42 @@ app.get('/api/v1/rps/lobbies', async (req, res) => {
         player1Username: lobby.username || 'Player',
         wagerAmount: Number(lobby.wager_amount),
         currency: lobby.wager_currency,
+        bestOf: lobby.best_of,
         createdAt: new Date(lobby.created_at).toISOString(),
       })),
     });
   } catch (error) {
     console.error('Could not load open PvP RPS lobbies:', error);
     return res.status(500).json({ error: 'Could not load open PvP rooms.' });
+  }
+});
+
+app.get('/api/v1/rps/balance', async (req, res) => {
+  const user = await getAuthenticatedUser(req);
+  if (!user) return res.status(401).json({ error: 'Sign in to view your PvP balance.' });
+  if (!database) return res.status(503).json({ error: 'PvP balances require the production account database.' });
+  try {
+    const result = await database.query<{ cash_balance: string; points_balance: number }>(
+      `SELECT users.balance AS cash_balance, COALESCE(survey_reward_balances.points, 0) AS points_balance
+       FROM users
+       LEFT JOIN survey_reward_balances ON survey_reward_balances.user_id = users.id
+       WHERE users.id = $1`,
+      [user.id],
+    );
+    if (!result.rows[0]) return res.status(404).json({ error: 'Your PvP wallet could not be found.' });
+    const cashBalance = Number(result.rows[0].cash_balance);
+    const pointsBalance = Number(result.rows[0].points_balance);
+    if (!Number.isFinite(cashBalance) || cashBalance < 0 || !Number.isSafeInteger(pointsBalance) || pointsBalance < 0) {
+      throw new Error('Invalid PvP wallet balance data.');
+    }
+    return res.json({
+      cashBalance,
+      pointsBalance,
+      totalBalance: cashBalance + pointsBalance / SURVEY_POINTS_PER_DOLLAR,
+    });
+  } catch (error) {
+    console.error('Could not load PvP balances:', error);
+    return res.status(500).json({ error: 'Could not load your PvP balances.' });
   }
 });
 
@@ -4370,7 +4495,7 @@ app.post('/api/v1/rps/lobbies/:id/join', async (req, res) => {
   try {
     await client.query('BEGIN');
     const lobbyResult = await client.query<RpsLobbyRow>(
-      `SELECT id, player1_id, player2_id, wager_amount, wager_currency, state, ended_reason, created_at
+      `SELECT id, player1_id, player2_id, wager_amount, wager_currency, best_of, state, ended_reason, created_at
        FROM rps_lobbies
        WHERE id = $1
        FOR UPDATE`,
@@ -4494,7 +4619,7 @@ app.post('/api/v1/rps/lobbies/:id/moves', async (req, res) => {
   try {
     await client.query('BEGIN');
     const lobbyResult = await client.query<RpsLobbyRow>(
-      `SELECT id, player1_id, player2_id, wager_amount, wager_currency, state, ended_reason, created_at
+      `SELECT id, player1_id, player2_id, wager_amount, wager_currency, best_of, state, ended_reason, created_at
        FROM rps_lobbies
        WHERE id = $1
        FOR UPDATE`,
@@ -5178,7 +5303,7 @@ app.get('/api/rewards/daily-spin', async (req, res) => {
   const user = await getAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Sign in to view your daily spin.' });
   if (!database) return res.status(503).json({ error: 'Daily rewards require the production account database.' });
-  const claimDate = getUtcDailyKey();
+  const claimDate = getEasternDailyKey();
   try {
     const [claim, balance] = await Promise.all([
       database.query<{ reward_points: number }>(
@@ -5190,7 +5315,7 @@ app.get('/api/rewards/daily-spin', async (req, res) => {
         [user.id],
       ),
     ]);
-    const nextSpinAt = new Date(new Date(`${claimDate}T00:00:00.000Z`).getTime() + 86_400_000).toISOString();
+    const nextSpinAt = getNextEasternMidnight();
     return res.json({
       claimed: Boolean(claim.rowCount),
       rewardPoints: claim.rowCount ? Number(claim.rows[0].reward_points) : null,
@@ -5208,8 +5333,8 @@ app.post('/api/rewards/daily-spin', async (req, res) => {
   if (!user) return res.status(401).json({ error: 'Sign in to claim your daily spin.' });
   if (!database) return res.status(503).json({ error: 'Daily rewards require the production account database.' });
 
-  const claimDate = getUtcDailyKey();
-  const nextSpinAt = new Date(new Date(`${claimDate}T00:00:00.000Z`).getTime() + 86_400_000).toISOString();
+  const claimDate = getEasternDailyKey();
+  const nextSpinAt = getNextEasternMidnight();
   const client = await database.connect();
   try {
     await client.query('BEGIN');
@@ -5612,6 +5737,47 @@ export function getUtcRaceKey(now = new Date()) {
 
 export function getUtcDailyKey(now = new Date()) {
   return now.toISOString().slice(0, 10);
+}
+
+export function getEasternDailyKey(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value || '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+export function getNextEasternMidnight(now = new Date()) {
+  const [year, month, day] = getEasternDailyKey(now).split('-').map(Number);
+  const targetMidnight = Date.UTC(year, month - 1, day + 1);
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  let nextMidnight = targetMidnight;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const parts = formatter.formatToParts(new Date(nextMidnight));
+    const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((item) => item.type === type)?.value || 0);
+    const easternAsUtc = Date.UTC(
+      part('year'),
+      part('month') - 1,
+      part('day'),
+      part('hour'),
+      part('minute'),
+      part('second'),
+    );
+    nextMidnight = targetMidnight - (easternAsUtc - nextMidnight);
+  }
+  return new Date(nextMidnight).toISOString();
 }
 
 export function selectDailySpinReward(roll: number) {

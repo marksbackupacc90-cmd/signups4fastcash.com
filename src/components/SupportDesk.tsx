@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, ArrowLeft, LifeBuoy, LoaderCircle, MessageSquareText, RefreshCw, Send, ShieldCheck } from 'lucide-react';
+import { formatEasternDateTime } from '../utils/time';
 
 type TicketStatus = 'OPEN' | 'PENDING_NETWORK_REVIEW' | 'RESOLVED';
 
@@ -264,7 +265,7 @@ export const SupportDesk: React.FC<SupportDeskProps> = ({ signedIn, onSignIn, em
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <p className="text-sm font-bold text-white">{ticket.subject}</p>
-                          <p className="mt-1 text-[11px] text-slate-500">Ticket {ticket.id.slice(0, 8)} · {new Date(ticket.createdAt).toLocaleString()}</p>
+                          <p className="mt-1 text-[11px] text-slate-500">Ticket {ticket.id.slice(0, 8)} · {formatEasternDateTime(ticket.createdAt)}</p>
                         </div>
                         <span className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-bold ${ticket.status === 'OPEN' ? 'border-cyan-300/20 bg-cyan-300/[0.07] text-cyan-100' : 'border-amber-300/20 bg-amber-300/[0.07] text-amber-100'}`}>
                           {ticket.status === 'OPEN' ? 'Open' : 'Network review'}

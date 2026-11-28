@@ -162,20 +162,25 @@ Use `POST /api/auth/signup` with an email, username, and password, or
 Verified Google sign-in can link to an existing account with the same email.
 
 On startup with PostgreSQL configured, the server also creates the PvP RPS
-schema: `rps_lobbies` tracks points/cash wagers and room state, `rps_matches`
-stores completed player choices and results, `rps_lobby_moves` keeps unpaired
-moves private, and `rps_house_ledger` records the 3% winning-match rake.
+schema: `rps_lobbies` tracks points/cash wagers, best-of-1/3/5 room settings,
+and room state; `rps_matches` stores each completed round; `rps_lobby_moves`
+keeps unpaired moves private; and `rps_house_ledger` records the 3% series rake.
 Player and winner references point to `users`; cash wagers use `users.balance`
 and point wagers use `survey_reward_balances`. Authenticated PvP APIs include
 `POST /api/v1/rps/lobbies` and `GET /api/v1/rps/lobbies` to create/list rooms,
 `POST /api/v1/rps/lobbies/:id/join` with the matching `wagerAmount` and
 `currency`, `GET /api/v1/rps/lobbies/:id` to poll state, and
-`POST /api/v1/rps/lobbies/:id/moves` with a `choice`. Moves remain private
-until both are submitted and cannot be changed. Wagers must be at least $0.50
-or 50 points; joining debits both stakes transactionally, ties refund both
-stakes, and winning settlement credits the pool less the rounded 3% rake. An
-active room with no move activity for five minutes refunds both wagers;
-unmatched rooms expire after 24 hours.
+`POST /api/v1/rps/lobbies/:id/moves` with a `choice`. Room creation accepts
+`bestOf` values of 1, 3, or 5; a series ends when a player reaches the required
+wins or the selected round limit is reached. Invite links use `/?pvp=<lobby
+UUID>`, and `GET /api/v1/rps/balance` returns the signed-in player's cash,
+points, and combined balance. Moves remain private until both are submitted
+and cannot be changed. Wagers must be at least $0.50 or 50 points; joining
+debits both stakes transactionally, tied series refund both stakes, and winning
+settlement credits the pool less the rounded 3% rake. An active room with no
+move activity for five minutes refunds both wagers; unmatched rooms expire
+after 24 hours. Daily-spin claim dates and reset times use the America/New_York
+calendar, including daylight-saving changes.
 
 ## Deployment
 

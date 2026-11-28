@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CircleDollarSign, Clock3, Coins, LoaderCircle, RefreshCw, ShieldCheck, Swords } from 'lucide-react';
+import { AlertCircle, Check, CircleDollarSign, Clock3, Coins, Copy, LoaderCircle, MessageCircle, RefreshCw, Share2, ShieldCheck, Swords } from 'lucide-react';
 
 type RpsChoice = 'rock' | 'paper' | 'scissors';
 type WagerCurrency = 'cash' | 'points';
@@ -10,6 +10,7 @@ interface OpenLobby {
   player1Username: string;
   wagerAmount: number;
   currency: WagerCurrency;
+  bestOf: 1 | 3 | 5;
   createdAt: string;
 }
 
@@ -20,13 +21,23 @@ interface RpsLobbyState {
     endedReason: 'settled' | 'expired' | null;
     wagerAmount: number;
     currency: WagerCurrency;
+    bestOf: 1 | 3 | 5;
     createdAt: string;
+    hostUsername?: string;
   };
+  isParticipant: boolean;
+  isPlayer1: boolean;
+  joinable: boolean;
+  roundsPlayed: number;
+  player1Wins: number;
+  player2Wins: number;
   yourChoice: RpsChoice | null;
   opponentMoveSubmitted: boolean;
   match?: {
     player1Choice: RpsChoice;
     player2Choice: RpsChoice;
+    roundNumber: number;
+    winnerId: string | null;
     outcome: 'player1' | 'player2' | 'draw';
     poolAmount: number;
     rakeAmount: number;
@@ -52,6 +63,14 @@ function isCurrency(value: unknown): value is WagerCurrency {
   return value === 'cash' || value === 'points';
 }
 
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 async function requestApi(path: string, options?: RequestInit): Promise<unknown> {
   const response = await fetch(path, { credentials: 'same-origin', ...options });
   const payload: unknown = await response.json().catch(() => null);
@@ -72,12 +91,14 @@ function parseOpenLobby(value: unknown): OpenLobby | null {
     || typeof value.wagerAmount !== 'number'
     || !Number.isFinite(value.wagerAmount)
     || !isCurrency(value.currency)
+    || (value.bestOf !== 1 && value.bestOf !== 3 && value.bestOf !== 5)
     || typeof value.createdAt !== 'string') return null;
   return {
     id: value.id,
     player1Username: value.player1Username,
     wagerAmount: value.wagerAmount,
     currency: value.currency,
+    bestOf: value.bestOf,
     createdAt: value.createdAt,
   };
 }
@@ -91,7 +112,14 @@ function parseLobbyState(value: unknown): RpsLobbyState | null {
     || typeof lobby.wagerAmount !== 'number'
     || !Number.isFinite(lobby.wagerAmount)
     || !isCurrency(lobby.currency)
+    || (lobby.bestOf !== 1 && lobby.bestOf !== 3 && lobby.bestOf !== 5)
     || typeof lobby.createdAt !== 'string'
+    || typeof value.isParticipant !== 'boolean'
+    || typeof value.isPlayer1 !== 'boolean'
+    || typeof value.joinable !== 'boolean'
+    || !isNonNegativeInteger(value.roundsPlayed)
+    || !isNonNegativeInteger(value.player1Wins)
+    || !isNonNegativeInteger(value.player2Wins)
     || (value.yourChoice !== null && !isChoice(value.yourChoice))
     || typeof value.opponentMoveSubmitted !== 'boolean') return null;
 
@@ -100,6 +128,8 @@ function parseLobbyState(value: unknown): RpsLobbyState | null {
     if (!isRecord(value.match)
       || !isChoice(value.match.player1Choice)
       || !isChoice(value.match.player2Choice)
+      || !isPositiveInteger(value.match.roundNumber)
+      || (value.match.winnerId !== null && typeof value.match.winnerId !== 'string')
       || (value.match.outcome !== 'player1' && value.match.outcome !== 'player2' && value.match.outcome !== 'draw')
       || typeof value.match.poolAmount !== 'number'
       || !Number.isFinite(value.match.poolAmount)
@@ -108,6 +138,8 @@ function parseLobbyState(value: unknown): RpsLobbyState | null {
     match = {
       player1Choice: value.match.player1Choice,
       player2Choice: value.match.player2Choice,
+      roundNumber: value.match.roundNumber,
+      winnerId: typeof value.match.winnerId === 'string' ? value.match.winnerId : null,
       outcome: value.match.outcome,
       poolAmount: value.match.poolAmount,
       rakeAmount: value.match.rakeAmount,
@@ -121,8 +153,16 @@ function parseLobbyState(value: unknown): RpsLobbyState | null {
       endedReason: lobby.endedReason === 'settled' || lobby.endedReason === 'expired' ? lobby.endedReason : null,
       wagerAmount: lobby.wagerAmount,
       currency: lobby.currency,
+      bestOf: lobby.bestOf,
       createdAt: lobby.createdAt,
+      ...(typeof lobby.hostUsername === 'string' ? { hostUsername: lobby.hostUsername } : {}),
     },
+    isParticipant: value.isParticipant,
+    isPlayer1: value.isPlayer1,
+    joinable: value.joinable,
+    roundsPlayed: value.roundsPlayed,
+    player1Wins: value.player1Wins,
+    player2Wins: value.player2Wins,
     yourChoice: isChoice(value.yourChoice) ? value.yourChoice : null,
     opponentMoveSubmitted: value.opponentMoveSubmitted,
     ...(match ? { match } : {}),
@@ -151,15 +191,25 @@ interface PvPLobbyArenaProps {
   signedIn?: boolean;
   onSignIn?: () => void;
   compact?: boolean;
+  inviteLobbyId?: string | null;
 }
 
-export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn, compact = false }) => {
+interface PvPBalance {
+  cashBalance: number;
+  pointsBalance: number;
+  totalBalance: number;
+}
+
+export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn, compact = false, inviteLobbyId }) => {
   const [isSignedIn, setIsSignedIn] = useState(signedIn === true);
   const [authLoading, setAuthLoading] = useState(signedIn === undefined);
   const [currency, setCurrency] = useState<WagerCurrency>('cash');
   const [wagerAmount, setWagerAmount] = useState('0.50');
+  const [bestOf, setBestOf] = useState<1 | 3 | 5>(1);
   const [lobbies, setLobbies] = useState<OpenLobby[]>([]);
   const [room, setRoom] = useState<RpsLobbyState | null>(null);
+  const [balance, setBalance] = useState<PvPBalance | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
   const [loadingLobbies, setLoadingLobbies] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyLobbyId, setBusyLobbyId] = useState('');
@@ -196,6 +246,7 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
   useEffect(() => {
     if (!isSignedIn) {
       setLobbies([]);
+      setBalance(null);
       setLoadingLobbies(false);
       return;
     }
@@ -234,6 +285,59 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [isSignedIn, refreshIndex]);
+
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let active = true;
+    let timer: number | undefined;
+    const loadBalance = async () => {
+      try {
+        const payload = await requestApi('/api/v1/rps/balance');
+        if (!isRecord(payload)
+          || typeof payload.cashBalance !== 'number'
+          || !Number.isFinite(payload.cashBalance)
+          || typeof payload.pointsBalance !== 'number'
+          || !Number.isSafeInteger(payload.pointsBalance)
+          || typeof payload.totalBalance !== 'number'
+          || !Number.isFinite(payload.totalBalance)) throw new Error('The PvP balance response was invalid.');
+        if (active) setBalance({
+          cashBalance: payload.cashBalance,
+          pointsBalance: payload.pointsBalance,
+          totalBalance: payload.totalBalance,
+        });
+      } catch (requestError) {
+        if (active) handleApiError(requestError);
+      } finally {
+        if (active) timer = window.setTimeout(() => void loadBalance(), 10_000);
+      }
+    };
+    void loadBalance();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [isSignedIn]);
+
+  useEffect(() => {
+    if (!isSignedIn || !inviteLobbyId) return;
+    let active = true;
+    const loadInvite = async () => {
+      setError('');
+      try {
+        const payload = await requestApi(`/api/v1/rps/lobbies/${encodeURIComponent(inviteLobbyId)}`);
+        const invite = parseLobbyState(payload);
+        if (!invite) throw new Error('The match invite could not be loaded.');
+        if (active) {
+          setRoom(invite);
+          setNotice(invite.joinable ? 'You were invited to this match.' : '');
+        }
+      } catch (requestError) {
+        if (active) handleApiError(requestError);
+      }
+    };
+    void loadInvite();
+    return () => { active = false; };
+  }, [isSignedIn, inviteLobbyId]);
 
   useEffect(() => {
     const roomId = room?.lobby.id;
@@ -289,7 +393,7 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
       const payload = await requestApi('/api/v1/rps/lobbies', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ wagerAmount: amount, currency }),
+        body: JSON.stringify({ wagerAmount: amount, currency, bestOf }),
       });
       if (!isRecord(payload) || !isRecord(payload.lobby)) throw new Error('The new room response was invalid.');
       const lobby = payload.lobby;
@@ -297,6 +401,7 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
         || (lobby.state !== 'waiting' && lobby.state !== 'active' && lobby.state !== 'completed')
         || typeof lobby.wagerAmount !== 'number'
         || !isCurrency(lobby.currency)
+        || (lobby.bestOf !== 1 && lobby.bestOf !== 3 && lobby.bestOf !== 5)
         || typeof lobby.createdAt !== 'string') throw new Error('The new room response was invalid.');
       setRoom({
         lobby: {
@@ -305,8 +410,15 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
           endedReason: null,
           wagerAmount: lobby.wagerAmount,
           currency: lobby.currency,
+          bestOf: lobby.bestOf,
           createdAt: lobby.createdAt,
         },
+        isParticipant: true,
+        isPlayer1: true,
+        joinable: false,
+        roundsPlayed: 0,
+        player1Wins: 0,
+        player2Wins: 0,
         yourChoice: null,
         opponentMoveSubmitted: false,
       });
@@ -318,7 +430,7 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
     }
   };
 
-  const joinLobby = async (lobby: OpenLobby) => {
+  const joinLobby = async (lobby: Pick<OpenLobby, 'id' | 'wagerAmount' | 'currency'>) => {
     if (!isSignedIn || busyLobbyId) return;
     setBusyLobbyId(lobby.id);
     setError('');
@@ -332,6 +444,7 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
       const nextState = parseLobbyState(payload);
       if (!nextState) throw new Error('The joined room response was invalid.');
       setRoom(nextState);
+      setRefreshIndex((index) => index + 1);
       setNotice('You joined the room. Choose your move when ready.');
     } catch (requestError) {
       handleApiError(requestError);
@@ -354,9 +467,12 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
       const nextState = parseLobbyState(payload);
       if (!nextState) throw new Error('The move submission response was invalid.');
       setRoom(nextState);
+      setRefreshIndex((index) => index + 1);
       setNotice(nextState.lobby.state === 'completed'
-        ? 'Both moves are revealed. The match is complete.'
-        : 'Move locked. Your opponent cannot see it until both players have submitted.');
+        ? 'The series is complete.'
+        : nextState.match
+          ? `Round ${nextState.match.roundNumber} complete. The next round is ready.`
+          : 'Move locked. Your opponent cannot see it until both players have submitted.');
     } catch (requestError) {
       handleApiError(requestError);
     } finally {
@@ -369,29 +485,80 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
     else window.location.assign('/?auth=signin');
   };
 
-  const currentResult = room?.match && room.yourChoice
+  const currentResult = room?.match
     ? room.match.outcome === 'draw'
       ? 'draw'
-      : room.match.outcome === (room.match.player1Choice === room.yourChoice ? 'player1' : 'player2')
+      : (room.match.outcome === 'player1') === room.isPlayer1
         ? 'win'
         : 'loss'
     : null;
+  const seriesResult = room && room.player1Wins !== room.player2Wins
+    ? (room.player1Wins > room.player2Wins) === room.isPlayer1 ? 'win' : 'loss'
+    : 'draw';
+  const inviteUrl = room ? `${window.location.origin}/?pvp=${encodeURIComponent(room.lobby.id)}` : '';
+
+  const copyInvite = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setShareCopied(true);
+      setNotice('Invite link copied. Share it privately or post it in lobby chat.');
+      window.setTimeout(() => setShareCopied(false), 2500);
+    } catch (copyError) {
+      setError(copyError instanceof Error ? `Could not copy the invite link: ${copyError.message}` : 'Could not copy the invite link.');
+    }
+  };
+
+  const shareInvite = async () => {
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'Join my Rock Paper Scissors match',
+          text: `${formatWager(room?.lobby.wagerAmount || 0, room?.lobby.currency || 'cash')} · best of ${room?.lobby.bestOf || 1}`,
+          url: inviteUrl,
+        });
+        setNotice('Invite link ready to share.');
+      } else {
+        await copyInvite();
+      }
+    } catch (shareError) {
+      if (shareError instanceof DOMException && shareError.name === 'AbortError') return;
+      setError(shareError instanceof Error ? shareError.message : 'Could not share the invite link.');
+    }
+  };
+
+  const postInviteToChat = () => {
+    window.dispatchEvent(new CustomEvent('s4fc-post-rps-invite', {
+      detail: {
+        message: `Join my Rock Paper Scissors game: ${inviteUrl}`,
+        onResult: (postError?: string) => {
+          if (postError) setError(postError);
+          else setNotice('Your match invite was posted to lobby chat.');
+        },
+      },
+    }));
+  };
 
   return (
-    <section className={compact ? 'space-y-3' : 'space-y-5'} aria-labelledby="pvp-arena-title">
-      <header className={compact ? 'hidden' : 'flex flex-wrap items-end justify-between gap-3'}>
+    <section className={compact ? 'space-y-4' : 'mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8'} aria-labelledby="pvp-arena-title">
+      <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.16em] text-violet-200">
-            <Swords className="h-4 w-4" aria-hidden="true" /> Player vs. player
+            <Swords className="h-4 w-4" aria-hidden="true" /> PvP Battles
           </p>
-          <h1 id="pvp-arena-title" className="mt-2 text-2xl font-extrabold tracking-tight text-white sm:text-3xl">PvP Rock-Paper-Scissors</h1>
-          <p className="mt-2 text-sm text-slate-400">Create a room or join a matching wager. Moves stay hidden until both players lock in.</p>
+          <h1 id="pvp-arena-title" className="mt-2 text-2xl font-extrabold tracking-tight text-white sm:text-3xl">Rock Paper Scissors</h1>
+          <p className="mt-1 text-sm text-slate-400">Set a wager, choose a best-of format, and invite someone to play.</p>
         </div>
-        <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-300/15 bg-emerald-300/[0.05] px-3 py-2 text-xs font-medium text-emerald-100">
-          <ShieldCheck className="h-4 w-4 text-emerald-300" aria-hidden="true" />
-          Server-settled matches · 3% winner rake
+        <div className="rounded-xl border border-slate-700/80 bg-slate-900/70 px-4 py-2.5 text-right" aria-live="polite">
+          <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Total balance</span>
+          <span className="text-lg font-extrabold tabular-nums text-white">{balance ? formatWager(balance.totalBalance, 'cash') : '—'}</span>
+          {balance && <span className="block text-[10px] text-slate-500">{formatWager(balance.cashBalance, 'cash')} cash · {balance.pointsBalance.toLocaleString()} points</span>}
         </div>
       </header>
+
+      <div className="flex items-center gap-2 text-xs text-emerald-100">
+        <ShieldCheck className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+        Server-settled wagers · 3% winner rake · ties refund both entries
+      </div>
 
       {error && <p role="alert" className="flex items-start gap-2 rounded-xl border border-rose-300/20 bg-rose-300/[0.06] px-4 py-3 text-sm text-rose-100"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{error}</p>}
       {notice && <p role="status" className="rounded-xl border border-cyan-300/15 bg-cyan-300/[0.05] px-4 py-3 text-sm text-cyan-100">{notice}</p>}
@@ -404,43 +571,58 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
             <h2 className="font-bold text-white">Sign in to play</h2>
             <p className="mt-1 text-sm text-slate-400">Room creation, wagers, and match moves require an authenticated account.</p>
           </div>
-          <button type="button" onClick={openSignIn} className="ui-button ui-button-primary">
-            Sign in to enter arena
-          </button>
+          <button type="button" onClick={openSignIn} className="ui-button ui-button-primary">Sign in to enter arena</button>
         </div>
       ) : room ? (
-        <section className="ui-card space-y-5" aria-labelledby="active-room-title">
+        <section className="rounded-2xl border border-slate-700/80 bg-[#151a24] p-4 shadow-xl sm:p-6" aria-labelledby="active-room-title">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">Match room</p>
-              <h2 id="active-room-title" className="mt-1 text-lg font-bold text-white">
-                {room.lobby.state === 'waiting' ? 'Waiting for opponent' : room.lobby.state === 'active' ? 'Match in progress' : 'Match complete'}
+              <p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">{room.joinable ? 'Match invite' : 'Game room'}</p>
+              <h2 id="active-room-title" className="mt-1 text-xl font-extrabold text-white">
+                {room.joinable ? `${maskUsername(room.lobby.hostUsername || 'Player')} invited you` : room.lobby.state === 'waiting' ? 'Waiting for opponent' : room.lobby.state === 'active' ? 'Match in progress' : 'Match complete'}
               </h2>
-              <p className="mt-1 text-sm text-slate-300">{formatWager(room.lobby.wagerAmount, room.lobby.currency)} wager · room {room.lobby.id.slice(0, 8)}</p>
+              <p className="mt-1 text-sm text-slate-300">{formatWager(room.lobby.wagerAmount, room.lobby.currency)} bet · best of {room.lobby.bestOf}</p>
             </div>
-            <span className={`rounded-full border px-3 py-1 text-xs font-bold capitalize ${room.lobby.state === 'completed' ? 'border-emerald-300/20 bg-emerald-300/[0.08] text-emerald-200' : 'border-violet-300/20 bg-violet-300/[0.08] text-violet-100'}`}>
-              {room.lobby.state === 'completed' && room.lobby.endedReason === 'expired' ? 'Expired' : room.lobby.state}
+            <span className="rounded-full border border-violet-300/20 bg-violet-300/[0.08] px-3 py-1 text-xs font-bold text-violet-100">
+              {room.roundsPlayed}/{room.lobby.bestOf} rounds
             </span>
           </div>
 
-          {room.lobby.state === 'waiting' && (
-            <p className="rounded-xl border border-slate-700/70 bg-slate-950/45 p-4 text-sm text-slate-300">
-              Your balance is checked again when someone joins; wagers are deducted once both players are ready. This room updates automatically.
-            </p>
+          {room.joinable && (
+            <div className="mt-5 rounded-xl border border-violet-300/15 bg-violet-300/[0.04] p-4">
+              <p className="text-sm text-slate-200">Join this game for {formatWager(room.lobby.wagerAmount, room.lobby.currency)}. Your balance is checked when you join.</p>
+              <button type="button" onClick={() => void joinLobby({ id: room.lobby.id, wagerAmount: room.lobby.wagerAmount, currency: room.lobby.currency })} disabled={busyLobbyId !== ''} className="ui-button ui-button-primary mt-3 w-full sm:w-auto">
+                {busyLobbyId === room.lobby.id ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Swords className="h-4 w-4" aria-hidden="true" />}
+                {busyLobbyId === room.lobby.id ? 'Joining…' : 'Join Game'}
+              </button>
+            </div>
+          )}
+
+          {room.lobby.state === 'waiting' && !room.joinable && (
+            <div className="mt-5 space-y-4">
+              <p className="rounded-xl border border-slate-700/70 bg-slate-950/45 p-4 text-sm text-slate-300">Share a private invite link or post it in lobby chat. Your wager is checked again when another player joins.</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => void shareInvite()} className="ui-button ui-button-secondary"><Share2 className="h-4 w-4" aria-hidden="true" />Share privately</button>
+                <button type="button" onClick={() => void copyInvite()} className="ui-button ui-button-secondary">{shareCopied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Copy className="h-4 w-4" aria-hidden="true" />}{shareCopied ? 'Copied' : 'Copy link'}</button>
+                <button type="button" onClick={postInviteToChat} className="ui-button ui-button-primary"><MessageCircle className="h-4 w-4" aria-hidden="true" />Post to lobby chat</button>
+              </div>
+            </div>
           )}
 
           {room.lobby.state === 'active' && (
-            <>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl border border-cyan-300/15 bg-cyan-300/[0.04] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wide text-cyan-200">Your move</p>
-                  <p className="mt-2 text-sm text-slate-300">{room.yourChoice ? 'Locked and hidden from your opponent' : 'Choose one option below'}</p>
-                </div>
-                <div className="rounded-xl border border-violet-300/15 bg-violet-300/[0.04] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wide text-violet-200">Opponent move</p>
-                  <p className="mt-2 text-sm text-slate-300">{room.opponentMoveSubmitted ? 'Move locked · choice concealed' : 'Waiting for opponent'}</p>
-                </div>
+            <div className="mt-5 space-y-4">
+              <div className="rounded-xl border border-slate-700/70 bg-slate-950/45 px-4 py-3 text-center">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Series score</p>
+                <p className="mt-1 text-2xl font-black tabular-nums text-white">
+                  {room.isPlayer1 ? room.player1Wins : room.player2Wins} <span className="text-slate-500">–</span> {room.isPlayer1 ? room.player2Wins : room.player1Wins}
+                </p>
+                <p className="text-[11px] text-slate-500">You · Opponent</p>
               </div>
+              {room.match && (
+                <p className="text-center text-sm font-semibold text-slate-300">
+                  Round {room.match.roundNumber}: {currentResult === 'win' ? 'You won' : currentResult === 'loss' ? 'Opponent won' : 'Draw'}
+                </p>
+              )}
               <div className="grid grid-cols-3 gap-2 sm:gap-3">
                 {CHOICES.map((choice) => (
                   <button
@@ -448,127 +630,118 @@ export const PvPLobbyArena: React.FC<PvPLobbyArenaProps> = ({ signedIn, onSignIn
                     type="button"
                     onClick={() => void submitMove(choice.value)}
                     disabled={busy || Boolean(room.yourChoice)}
-                    className={compact
-                      ? 'flex min-h-20 flex-col items-center justify-center rounded-xl border border-violet-400/20 bg-[#0d0f14] text-white transition duration-200 hover:scale-[1.03] hover:border-violet-300/70 hover:bg-violet-400/[0.08] hover:shadow-[0_0_18px_rgba(168,85,247,0.18)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:opacity-55'
-                      : 'flex min-h-24 flex-col items-center justify-center rounded-2xl border border-slate-700 bg-slate-950/45 text-white transition duration-200 hover:border-cyan-300/60 hover:bg-cyan-300/[0.08] hover:shadow-[0_0_24px_rgba(34,211,238,0.12)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-200 disabled:cursor-not-allowed disabled:opacity-55 sm:min-h-28'}
+                    className="flex min-h-24 flex-col items-center justify-center rounded-2xl border border-slate-700 bg-slate-950/45 text-white transition hover:border-cyan-300/60 hover:bg-cyan-300/[0.08] disabled:cursor-not-allowed disabled:opacity-55 sm:min-h-28"
                   >
                     <span className="text-4xl" aria-hidden="true">{choice.emoji}</span>
                     <span className="mt-2 text-xs font-bold capitalize">{choice.value}</span>
                   </button>
                 ))}
               </div>
-            </>
-          )}
-
-          {room.lobby.state === 'completed' && room.match && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                {[
-                  { label: 'Your move', choice: room.yourChoice },
-                  { label: 'Opponent move', choice: room.yourChoice === room.match.player1Choice ? room.match.player2Choice : room.match.player1Choice },
-                ].map((item) => (
-                  <div key={item.label} className="rounded-xl border border-slate-700/70 bg-slate-950/45 p-4 text-center">
-                    <p className="text-xs font-bold uppercase tracking-wide text-slate-400">{item.label}</p>
-                    <p className="mt-2 text-4xl" aria-label={item.choice || 'unknown'}>{CHOICES.find((choice) => choice.value === item.choice)?.emoji || '❔'}</p>
-                    <p className="mt-1 text-sm font-semibold capitalize text-white">{item.choice || 'Unknown'}</p>
-                  </div>
-                ))}
-              </div>
-              <div className={`rounded-xl border p-4 text-center ${currentResult === 'win' ? 'border-emerald-300/25 bg-emerald-300/[0.07]' : currentResult === 'loss' ? 'border-rose-300/20 bg-rose-300/[0.05]' : 'border-slate-700 bg-slate-950/45'}`}>
-                <p className="text-lg font-extrabold capitalize text-white">{room.lobby.endedReason === 'expired' ? 'Room expired' : currentResult === 'win' ? 'Victory' : currentResult === 'loss' ? 'Defeat' : 'Draw'}</p>
-                {room.lobby.endedReason !== 'expired' && <p className="mt-1 text-sm text-slate-300">Pool {formatWager(room.match.poolAmount, room.lobby.currency)} · rake {formatWager(room.match.rakeAmount, room.lobby.currency)}</p>}
+              <div className="grid gap-2 text-center text-xs text-slate-400 sm:grid-cols-2">
+                <p>{room.yourChoice ? 'Your move is locked and hidden.' : 'Choose your move for this round.'}</p>
+                <p>{room.opponentMoveSubmitted ? 'Opponent move locked and concealed.' : 'Waiting for opponent move.'}</p>
               </div>
             </div>
           )}
 
-          {room.lobby.state === 'completed' && !room.match && (
-            <p className="rounded-xl border border-slate-700/70 bg-slate-950/45 p-4 text-sm text-slate-300">This room ended before a match was settled.</p>
+          {room.lobby.state === 'completed' && (
+            <div className="mt-5 rounded-xl border border-slate-700/70 bg-slate-950/45 p-4 text-center">
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Final score · you vs. opponent</p>
+              <p className="mt-1 text-2xl font-black tabular-nums text-white">
+                {room.isPlayer1 ? room.player1Wins : room.player2Wins} – {room.isPlayer1 ? room.player2Wins : room.player1Wins}
+              </p>
+              <p className="mt-2 text-lg font-extrabold text-white">
+                {room.lobby.endedReason === 'expired' ? 'Room expired · wager refunded' : seriesResult === 'draw' ? 'Series tied' : seriesResult === 'win' ? 'Victory' : 'Defeat'}
+              </p>
+              {room.lobby.endedReason === 'settled' && room.match && room.match.winnerId && (
+                <p className="mt-1 text-sm text-slate-300">Pool {formatWager(room.match.poolAmount, room.lobby.currency)} · rake {formatWager(room.match.rakeAmount, room.lobby.currency)}</p>
+              )}
+            </div>
           )}
-          <button type="button" onClick={() => { setRoom(null); setNotice('Returned to the open rooms.'); }} className="ui-button ui-button-secondary">
-            Back to open rooms
+
+          {room.lobby.state === 'completed' && room.lobby.endedReason === 'expired' && (
+            <p className="mt-3 text-sm text-slate-400">This room ended before the series was completed. Both original wagers were returned.</p>
+          )}
+          <button type="button" onClick={() => { setRoom(null); setNotice('Returned to open games.'); }} className="ui-button ui-button-secondary mt-5">
+            Back to open games
           </button>
         </section>
       ) : (
-        <div className={compact ? 'grid items-start gap-3' : 'grid items-start gap-5 xl:grid-cols-[minmax(18rem,0.8fr)_minmax(0,1.2fr)]'}>
-          <form onSubmit={(event) => void createLobby(event)} className={compact ? 'rounded-xl border border-violet-400/15 bg-[#16181f] p-3 space-y-3' : 'ui-card space-y-4'}>
-            <div>
-              <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-violet-200"><Coins className="h-4 w-4" aria-hidden="true" /> Match creation</p>
-              <h2 className="mt-2 text-lg font-bold text-white">Set your wager</h2>
-            </div>
-            <label className="form-field">
-              <span className="form-label">Wager currency</span>
-              <select
-                value={currency}
-                onChange={(event) => {
+        <>
+          <form onSubmit={(event) => void createLobby(event)} className="rounded-2xl border border-slate-700/80 bg-[#151a24] p-4 shadow-xl sm:p-5">
+            <div className="grid items-end gap-3 lg:grid-cols-[minmax(12rem,1fr)_minmax(12rem,1fr)_auto_auto]">
+              <label className="form-field">
+                <span className="form-label">Bet amount</span>
+                <span className="relative flex">
+                  {currency === 'cash' ? <CircleDollarSign className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-amber-300" aria-hidden="true" /> : <Coins className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-amber-300" aria-hidden="true" />}
+                  <input type="number" required min={currency === 'cash' ? '0.50' : '50'} step={currency === 'cash' ? '0.01' : '1'} value={wagerAmount} onChange={(event) => setWagerAmount(event.target.value)} className="w-full !pl-10 !pr-16" aria-describedby="rps-wager-hint" />
+                  <button type="button" onClick={() => setWagerAmount(currency === 'cash' ? (balance?.cashBalance ?? 0).toFixed(2) : String(balance?.pointsBalance ?? 0))} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-bold text-slate-300 hover:bg-slate-700">Max</button>
+                </span>
+                <span id="rps-wager-hint" className="field-hint">Minimum {currency === 'cash' ? '$0.50' : '50 points'} · balance {currency === 'cash' ? formatWager(balance?.cashBalance ?? 0, 'cash') : `${(balance?.pointsBalance ?? 0).toLocaleString()} points`}</span>
+              </label>
+              <label className="form-field">
+                <span className="form-label">Currency</span>
+                <select value={currency} onChange={(event) => {
                   const nextCurrency = event.target.value === 'points' ? 'points' : 'cash';
                   setCurrency(nextCurrency);
                   setWagerAmount(nextCurrency === 'cash' ? '0.50' : '50');
-                }}
-              >
-                <option value="cash">Cash balance</option>
-                <option value="points">Points balance</option>
-              </select>
-            </label>
-            <label className="form-field">
-              <span className="form-label">Wager amount</span>
-              <span className="relative">
-                {currency === 'cash' ? <CircleDollarSign className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden="true" /> : <Coins className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" aria-hidden="true" />}
-                <input
-                  type="number"
-                  required
-                  min={currency === 'cash' ? '0.50' : '50'}
-                  step={currency === 'cash' ? '0.01' : '1'}
-                  value={wagerAmount}
-                  onChange={(event) => setWagerAmount(event.target.value)}
-                  className="w-full !pl-10"
-                  aria-describedby="rps-wager-hint"
-                />
-              </span>
-              <span id="rps-wager-hint" className="field-hint">Minimum: {currency === 'cash' ? '$0.50' : '50 points'}. Both players must have enough balance.</span>
-            </label>
-            <button type="submit" disabled={busy} className="ui-button ui-button-primary w-full">
-              {busy ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Swords className="h-4 w-4" aria-hidden="true" />}
-              {busy ? 'Creating room…' : 'Create Match'}
-            </button>
-            <p className="text-xs leading-5 text-slate-500">The server verifies and reserves each player’s wager. Winners receive the pool after the disclosed 3% rake; draws refund both entries.</p>
+                }}>
+                  <option value="cash">Cash balance</option>
+                  <option value="points">Points balance</option>
+                </select>
+              </label>
+              <fieldset>
+                <legend className="form-label mb-1.5">Rounds</legend>
+                <div className="flex h-[42px] rounded-xl border border-slate-700 bg-slate-950/50 p-1" role="group" aria-label="Choose number of rounds">
+                  {([1, 3, 5] as const).map((rounds) => (
+                    <button key={rounds} type="button" onClick={() => setBestOf(rounds)} aria-pressed={bestOf === rounds} className={`min-w-14 rounded-lg px-3 text-xs font-extrabold transition ${bestOf === rounds ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'}`}>BO{rounds}</button>
+                  ))}
+                </div>
+              </fieldset>
+              <button type="submit" disabled={busy} className="ui-button min-h-[42px] bg-rose-700 px-5 font-extrabold text-white shadow-[0_0_18px_rgba(190,18,60,0.24)] hover:bg-rose-600 disabled:cursor-wait disabled:opacity-60">
+                {busy ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Swords className="h-4 w-4" aria-hidden="true" />}
+                {busy ? 'Creating…' : 'Create Game'}
+              </button>
+            </div>
           </form>
 
-          <section className={compact ? 'rounded-xl border border-violet-400/15 bg-[#16181f] p-3' : 'ui-card'} aria-labelledby="open-lobbies-title">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Matchmaking</p>
-                <h2 id="open-lobbies-title" className="mt-1 text-lg font-bold text-white">Open lobbies</h2>
-              </div>
-              <button type="button" onClick={() => setRefreshIndex((index) => index + 1)} className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-700 px-3 text-xs font-semibold text-slate-300 transition hover:border-cyan-300/40 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-200" aria-label="Refresh open lobbies">
+          <section aria-labelledby="open-lobbies-title">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <h2 id="open-lobbies-title" className="text-lg font-extrabold text-white">Open games <span className="ml-1 text-sm font-semibold text-slate-400">{lobbies.length}</span></h2>
+              <button type="button" onClick={() => setRefreshIndex((index) => index + 1)} className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-700 px-3 text-xs font-semibold text-slate-300 hover:border-cyan-300/40 hover:text-white" aria-label="Refresh open games">
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingLobbies ? 'animate-spin' : ''}`} aria-hidden="true" /> Refresh
               </button>
             </div>
             {loadingLobbies && lobbies.length === 0 ? (
-              <p className="flex items-center gap-2 py-8 text-sm text-slate-400"><LoaderCircle className="h-4 w-4 animate-spin text-cyan-300" aria-hidden="true" />Loading open rooms…</p>
+              <div className="flex min-h-48 items-center justify-center rounded-2xl border border-slate-800 bg-[#1b202b] text-sm text-slate-400"><LoaderCircle className="mr-2 h-4 w-4 animate-spin text-cyan-300" aria-hidden="true" />Loading open games…</div>
             ) : lobbies.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-slate-700 p-6 text-center text-sm text-slate-400">No open rooms right now. Create a match to start one.</p>
+              <div className="flex min-h-56 flex-col items-center justify-center rounded-2xl border border-slate-800 bg-[#1b202b] p-6 text-center">
+                <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-slate-700 bg-slate-800/80 text-slate-400"><Swords className="h-5 w-5" aria-hidden="true" /></span>
+                <p className="mt-3 text-sm font-extrabold text-white">There are no games started yet</p>
+                <p className="mt-1 text-sm text-slate-400">Be the first to create one.</p>
+              </div>
             ) : (
-              <ul className="grid gap-3 sm:grid-cols-2">
+              <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {lobbies.map((lobby) => (
-                  <li key={lobby.id} className="rounded-xl border border-slate-700/70 bg-slate-950/40 p-4">
+                  <li key={lobby.id} className="rounded-2xl border border-slate-800 bg-[#1b202b] p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Hosted by</p>
                         <p className="mt-1 truncate text-sm font-bold text-white">{maskUsername(lobby.player1Username)}</p>
                       </div>
-                      <span className="shrink-0 rounded-full border border-cyan-300/20 bg-cyan-300/[0.06] px-2.5 py-1 text-xs font-bold tabular-nums text-cyan-100">{formatWager(lobby.wagerAmount, lobby.currency)}</span>
+                      <span className="shrink-0 rounded-full border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-1 text-xs font-bold tabular-nums text-amber-100">{formatWager(lobby.wagerAmount, lobby.currency)}</span>
                     </div>
-                    <p className="mt-3 flex items-center gap-1.5 text-[11px] text-slate-500"><Clock3 className="h-3.5 w-3.5" aria-hidden="true" /> Open for a match</p>
+                    <p className="mt-3 flex items-center gap-1.5 text-[11px] text-slate-400"><Clock3 className="h-3.5 w-3.5" aria-hidden="true" />Best of {lobby.bestOf}</p>
                     <button type="button" onClick={() => void joinLobby(lobby)} disabled={busyLobbyId !== ''} className="ui-button ui-button-secondary mt-4 w-full text-xs">
                       {busyLobbyId === lobby.id ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
-                      {busyLobbyId === lobby.id ? 'Joining…' : 'Enter Match'}
+                      {busyLobbyId === lobby.id ? 'Joining…' : 'Join game'}
                     </button>
                   </li>
                 ))}
               </ul>
             )}
           </section>
-        </div>
+        </>
       )}
     </section>
   );

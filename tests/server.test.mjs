@@ -13,7 +13,7 @@ process.env.REFERRAL_HASH_SECRET = 'test-referral-secret';
 process.env.MILESTONE_CALLBACK_SECRET = 'test-milestone-secret';
 process.env.POSTBACK_SECRET = 'test-postback-secret';
 process.env.CPX_SECURE_HASH = 'test-cpx-secret';
-const { app, applyCoinsBackTerms, broadcastLiveActivity, buildOfferActivityReport, buildOfferActivitySinceReport, buildPostbackSignaturePayload, calculateReferralCommissionCents, calculateRpsPvpRakeUnits, canApproveReferralPayout, compileOutboundTrackingUrl, createGoogleOAuthState, createMockCashoutEvent, createWithdrawalTrackingHash, decryptProviderCredential, encryptProviderCredential, evaluateRpsOutcome, getAggregatePageViewCount, getAuthSessionCookieOptions, getOfferActivityReport, getStrictTransportSecurityOptions, getUtcDailyKey, getUtcRaceKey, hashFraudIdentifier, hashWithdrawalDestination, isOfferAvailableInUs, isTemporarilyHiddenOffer, isValidDeviceFingerprint, isVerificationCurrent, maskPublicOfferUsername, maskWithdrawalDestination, mergeCatalogOffer, mockWithdrawalProvider, newsletterEmailLayout, normalizeOfferFeedPayload, parseRpsWager, readGoogleOAuthState, resolveOfferVerificationUpdate, resolveUpdatedOfferStatus, selectDailySpinReward, validateOfferCampaign, validateWithdrawalDestination } = await import('../dist/server.cjs');
+const { app, applyCoinsBackTerms, broadcastLiveActivity, buildOfferActivityReport, buildOfferActivitySinceReport, buildPostbackSignaturePayload, calculateReferralCommissionCents, calculateRpsPvpRakeUnits, canApproveReferralPayout, compileOutboundTrackingUrl, createGoogleOAuthState, createMockCashoutEvent, createWithdrawalTrackingHash, decryptProviderCredential, encryptProviderCredential, evaluateRpsOutcome, getAggregatePageViewCount, getAuthSessionCookieOptions, getEasternDailyKey, getNextEasternMidnight, getOfferActivityReport, getStrictTransportSecurityOptions, getUtcDailyKey, getUtcRaceKey, hashFraudIdentifier, hashWithdrawalDestination, isOfferAvailableInUs, isTemporarilyHiddenOffer, isValidDeviceFingerprint, isVerificationCurrent, maskPublicOfferUsername, maskWithdrawalDestination, mergeCatalogOffer, mockWithdrawalProvider, newsletterEmailLayout, normalizeOfferFeedPayload, parseRpsBestOf, parseRpsWager, readGoogleOAuthState, resolveOfferVerificationUpdate, resolveUpdatedOfferStatus, selectDailySpinReward, validateOfferCampaign, validateWithdrawalDestination } = await import('../dist/server.cjs');
 const { seedCampaigns, seedProfiles, SEED_PREFIX } = await import('../scripts/seed-config.mjs');
 
 const server = createServer(app);
@@ -69,8 +69,26 @@ test('daily spin reward bands match the published odds and reject invalid rolls'
   }
 });
 
+test('PvP series accepts only best-of 1, 3, and 5', () => {
+  for (const [value, expected] of [[1, 1], [3, 3], [5, 5]]) {
+    assert.equal(parseRpsBestOf(value), expected);
+  }
+  for (const value of [0, 2, 7, '3', null]) {
+    assert.equal(parseRpsBestOf(value), null);
+  }
+});
+
+test('daily spin dates and next resets follow Eastern time through DST changes', () => {
+  assert.equal(getEasternDailyKey(new Date('2026-07-01T23:30:00.000Z')), '2026-07-01');
+  assert.equal(getEasternDailyKey(new Date('2026-01-02T01:00:00.000Z')), '2026-01-01');
+  assert.equal(getNextEasternMidnight(new Date('2026-07-01T12:00:00.000Z')), '2026-07-02T04:00:00.000Z');
+  assert.equal(getNextEasternMidnight(new Date('2026-01-01T12:00:00.000Z')), '2026-01-02T05:00:00.000Z');
+  assert.equal(getNextEasternMidnight(new Date('2026-03-08T05:00:00.000Z')), '2026-03-09T04:00:00.000Z');
+  assert.equal(getNextEasternMidnight(new Date('2026-11-01T04:00:00.000Z')), '2026-11-02T05:00:00.000Z');
+});
+
 test('wallet and daily spin endpoints require a signed-in account', async () => {
-  for (const path of ['/api/rewards/wallet', '/api/rewards/daily-spin']) {
+  for (const path of ['/api/rewards/wallet', '/api/rewards/daily-spin', '/api/v1/rps/balance']) {
     const response = await request(path);
     assert.equal(response.status, 401);
   }

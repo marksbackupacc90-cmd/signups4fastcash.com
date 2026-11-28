@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Gift, LoaderCircle, LockKeyhole, Sparkles } from 'lucide-react';
+import { formatEasternTime } from '../utils/time';
 
 interface DailySpinStatus {
   claimed: boolean;
@@ -90,7 +91,7 @@ export const DailySpinPage: React.FC<DailySpinPageProps> = ({ signedIn, onSignIn
             <div>
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-200">A little bonus, once a day</p>
               <h1 id="daily-spin-title" className="mt-1 text-2xl font-black tracking-tight text-white sm:text-3xl">Daily spin</h1>
-              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-300">Try your luck for points. One spin per UTC calendar day; points are credited to your wallet immediately.</p>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-300">Try your luck for points. One spin per Eastern calendar day; points are credited to your wallet immediately.</p>
             </div>
           </div>
 
@@ -112,7 +113,7 @@ export const DailySpinPage: React.FC<DailySpinPageProps> = ({ signedIn, onSignIn
                   <>
                     <p className="mt-4 text-lg font-bold text-white">You’ve spun for today</p>
                     <p className="mt-1 text-sm text-zinc-300">Today’s reward: <strong className="text-amber-100">{status.rewardPoints ?? 0} points</strong></p>
-                    <p className="mt-2 text-xs text-zinc-500">Come back after {new Date(status.nextSpinAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })}.</p>
+                    <p className="mt-2 text-xs text-zinc-500">Come back after {formatEasternTime(status.nextSpinAt)}.</p>
                   </>
                 ) : (
                   <>

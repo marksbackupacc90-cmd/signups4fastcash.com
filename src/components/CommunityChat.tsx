@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, MessageCircle, Send, Swords, UserPlus, UserMinus, ShieldBan, X } from 'lucide-react';
-import { PvPLobbyArena } from './PvPLobbyArena';
+import { ArrowLeft, Headset, MessageCircle, Send, ShieldBan, Smile, UserMinus, UserPlus, UsersRound, X } from 'lucide-react';
+import { SupportDesk } from './SupportDesk';
+import { formatEasternTime } from '../utils/time';
 
 interface CommunityMessage {
   id: string;
@@ -20,6 +21,19 @@ interface CommunityChatProps {
 
 type FriendEntry = { id: string; username: string; avatarUrl?: string | null; lastOnline?: string | null };
 
+function renderChatContent(content: string) {
+  return content.split(/(https?:\/\/[^\s]+)/g).map((part, index) => {
+    if (!/^https?:\/\//i.test(part)) return <React.Fragment key={index}>{part}</React.Fragment>;
+    try {
+      const url = new URL(part);
+      if (url.origin !== window.location.origin) return <React.Fragment key={index}>{part}</React.Fragment>;
+      return <a key={index} href={url.href} className="break-all font-semibold text-cyan-200 underline underline-offset-2 hover:text-cyan-100">{part}</a>;
+    } catch {
+      return <React.Fragment key={index}>{part}</React.Fragment>;
+    }
+  });
+}
+
 export const CommunityChat: React.FC<CommunityChatProps> = ({
   username,
   userId,
@@ -31,7 +45,8 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   const [internalOpen, setInternalOpen] = useState(false);
   const open = isOpen ?? internalOpen;
   const [desktopDocked, setDesktopDocked] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
-  const visible = open || (persistent && desktopDocked);
+  const [chatDockOpen, setChatDockOpen] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
+  const visible = open || (persistent && desktopDocked && chatDockOpen);
   const setOpen = useCallback((next: boolean) => {
     if (isOpen === undefined) setInternalOpen(next);
     onOpenChange?.(next);
@@ -53,13 +68,14 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   const [users, setUsers] = useState<FriendEntry[]>([]);
   const [directUserId, setDirectUserId] = useState('');
   const [directMessages, setDirectMessages] = useState<Array<{ id: string; sender_id: string; content: string }>>([]);
-  const [section, setSection] = useState<'community' | 'private' | 'rps'>('community');
+  const [section, setSection] = useState<'community' | 'private' | 'support'>('community');
   const [privateView, setPrivateView] = useState<'list' | 'conversation'>('list');
   const [friends, setFriends] = useState<FriendEntry[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<FriendEntry[]>([]);
   const [friendName, setFriendName] = useState('');
   const [contextUser, setContextUser] = useState<{ name: string; x: number; y: number } | null>(null);
   const [relativeTimeNow, setRelativeTimeNow] = useState(() => Date.now());
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [mutedUsers, setMutedUsers] = useState<string[]>(() => JSON.parse(localStorage.getItem('s4fc_muted_chat_users') || '[]') as string[]);
   const communityMessagesRef = useRef<HTMLDivElement | null>(null);
   const directMessagesRef = useRef<HTMLDivElement | null>(null);
@@ -72,16 +88,6 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
     mediaQuery.addEventListener('change', updateDesktopDocked);
     return () => mediaQuery.removeEventListener('change', updateDesktopDocked);
   }, []);
-
-  useEffect(() => {
-    if (!persistent) return;
-    const openRps = () => {
-      setSection('rps');
-      setOpen(true);
-    };
-    window.addEventListener('s4fc-open-rps', openRps);
-    return () => window.removeEventListener('s4fc-open-rps', openRps);
-  }, [persistent, setOpen]);
 
   useEffect(() => {
     if (!open && !contextUser) return;
@@ -149,6 +155,50 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
     return () => window.clearInterval(interval);
   }, [visitorId, displayName]);
 
+  useEffect(() => {
+    const postInvite = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: unknown; onResult?: (error?: string) => void }>).detail;
+      if (typeof detail?.message !== 'string' || detail.message.length > 280) {
+        detail?.onResult?.('The game invite could not be posted because its message was invalid.');
+        return;
+      }
+      setSection('community');
+      setChatDockOpen(true);
+      setOpen(true);
+      setLoading(true);
+      setError('');
+      void (async () => {
+        try {
+          const response = await fetch('/api/community-chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ visitorId, displayName, content: detail.message }),
+          });
+          if (!response.ok) {
+            const payload = await response.json().catch(() => null) as { error?: string } | null;
+            throw new Error(payload?.error || 'Could not post the game invite.');
+          }
+          const refreshed = await fetch(`/api/community-chat?visitorId=${encodeURIComponent(visitorId)}&displayName=${encodeURIComponent(displayName)}`);
+          if (!refreshed.ok) throw new Error('The game invite was posted, but lobby messages could not refresh.');
+          const payload = await refreshed.json() as { messages: CommunityMessage[]; activeCount: number; activeUsers?: string[] };
+          if (!Array.isArray(payload.messages) || typeof payload.activeCount !== 'number') throw new Error('The lobby chat returned invalid data.');
+          setMessages(payload.messages);
+          setActiveCount(payload.activeCount);
+          setActiveUsers(payload.activeUsers || []);
+          detail.onResult?.();
+        } catch (postError) {
+          const message = postError instanceof Error ? postError.message : 'Could not post the game invite.';
+          setError(message);
+          detail.onResult?.(message);
+        } finally {
+          setLoading(false);
+        }
+      })();
+    };
+    window.addEventListener('s4fc-post-rps-invite', postInvite);
+    return () => window.removeEventListener('s4fc-post-rps-invite', postInvite);
+  }, [visitorId, displayName, setOpen]);
+
   const sendMessage = async (event: React.FormEvent) => {
     event.preventDefault();
     const content = input.trim();
@@ -173,11 +223,6 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
       setLoading(false);
     }
   };
-
-  const formatMessageTime = (createdAt: string) => new Intl.DateTimeFormat(undefined, {
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(createdAt));
 
   const formatLastOnline = (lastOnline: string | null | undefined) => {
     if (!lastOnline) return 'last active unknown';
@@ -256,47 +301,57 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
       id="community-chat-panel"
       className={persistent
         ? (visible
-          ? 'fixed inset-0 z-[60] flex h-dvh w-full flex-col border-l border-violet-400/20 bg-[#0d0f14] shadow-[-18px_0_48px_rgba(0,0,0,0.35)] animate-in slide-in-from-right duration-200 sm:left-auto sm:w-[320px] lg:top-16 lg:bottom-0 lg:h-auto lg:w-[320px]'
+          ? 'fixed inset-0 z-[60] flex h-dvh w-full flex-col border-l border-violet-400/20 bg-[#0d0f14] shadow-[-18px_0_48px_rgba(0,0,0,0.35)] animate-in slide-in-from-right duration-200 sm:left-auto sm:w-[340px] lg:top-16 lg:bottom-0 lg:h-auto lg:w-[340px]'
           : 'fixed bottom-5 right-5 z-40 inline-block')
         : 'fixed bottom-5 right-5 z-40 inline-block'}
     >
       {visible && (
         <section className={persistent ? 'flex h-full w-full flex-col overflow-hidden bg-[#0d0f14]' : 'absolute bottom-full right-0 z-50 mb-2 flex h-[40rem] max-h-[78vh] w-[min(22rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-violet-400/25 bg-[#0d1724] shadow-2xl'}>
-          <div className="flex items-center justify-between border-b border-white/[0.08] bg-[#0e121a] px-3 py-2.5">
-            <div>
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#f1e6cf]">
-                <MessageCircle className="h-4 w-4 text-[#2dd4ee]" />
-                Community chat
-              </div>
-              <div className="mt-0.5 text-[10px] text-[#2dd4ee]">{activeCount} active now</div>
-              <div className="mt-1 flex max-w-[15rem] flex-wrap gap-1">
-                {activeUsers.length > 0 ? activeUsers.map((activeUser) => (
-                  <span key={activeUser} className="inline-flex items-center gap-1 rounded-full bg-[#1c3329] px-1.5 py-0.5 text-[9px] text-[#d6eadb]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#2dd4ee]" />
-                    {activeUser}
-                  </span>
-                )) : <span className="text-[9px] text-zinc-500">No one is active yet</span>}
-              </div>
-            </div>
-            {(open || !persistent) && (
-              <button type="button" onClick={() => setOpen(false)} className="rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-[#f1e6cf] lg:hidden" aria-label="Close community chat">
-                <X className="h-4 w-4" />
+          <div className="flex min-h-12 items-center justify-between border-b border-white/[0.08] bg-[#11151e] px-3">
+            <div className="flex h-full items-stretch gap-4">
+              <button type="button" onClick={() => setSection('community')} className={`relative inline-flex items-center gap-1.5 text-xs font-bold ${section === 'community' ? 'text-white' : 'text-slate-400 hover:text-white'}`}>
+                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                Lobby
+                {section === 'community' && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-rose-500" />}
               </button>
-            )}
-          </div>
-          <div className="grid grid-cols-3 border-b border-white/[0.08] bg-[#0e121a] p-1">
-            <button type="button" onClick={() => setSection('community')} className={`rounded-md px-2 py-1.5 text-xs ${section === 'community' ? 'bg-[#2dd4ee] font-semibold text-[#06131a]' : 'text-zinc-400'}`}>Community</button>
-            <button type="button" onClick={() => setSection('private')} className={`rounded-md px-2 py-1.5 text-xs ${section === 'private' ? 'bg-[#2dd4ee] font-semibold text-[#06131a]' : 'text-zinc-400'}`}>Private</button>
-            <button type="button" onClick={() => setSection('rps')} className={`flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs ${section === 'rps' ? 'bg-violet-400 font-semibold text-white' : 'text-violet-200'}`}>
-              <Swords className="h-3 w-3" aria-hidden="true" />
-              RPS
-            </button>
-          </div>
-          {section === 'rps' ? (
-            <div className="min-h-0 flex-1 overflow-y-auto bg-[#141824] p-2.5">
-              <PvPLobbyArena compact signedIn={Boolean(userId)} onSignIn={() => window.location.assign('/?auth=signin')} />
+              <button type="button" onClick={() => setSection('support')} className={`relative inline-flex items-center gap-1.5 text-xs font-bold ${section === 'support' ? 'text-white' : 'text-slate-400 hover:text-white'}`}>
+                <Headset className="h-3.5 w-3.5" aria-hidden="true" />
+                Support
+                {section === 'support' && <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-rose-500" />}
+              </button>
             </div>
-          ) : section === 'private' && userId && privateView === 'list' && (
+            <div className="flex items-center gap-2">
+              {userId && (
+                <button type="button" onClick={() => setSection('private')} className="rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white" aria-label="Open private messages" title="Private messages">
+                  <UsersRound className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold tabular-nums text-slate-300" aria-label={`${activeCount} people active`}>
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                {activeCount}
+              </span>
+              {(open || !persistent || (persistent && desktopDocked)) && (
+                <button type="button" onClick={() => { setOpen(false); setChatDockOpen(false); }} className="rounded-md p-1.5 text-slate-400 hover:bg-white/10 hover:text-white" aria-label="Close community chat">
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {section === 'community' ? (
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[#191e29] px-3 py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-300 to-blue-500 text-xl" aria-hidden="true">🌧️</span>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-extrabold text-white">Community Lobby</p>
+                  <p className="truncate text-[11px] text-slate-400">Public chat · {activeCount} active</p>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-full bg-emerald-400/10 px-2 py-1 text-[10px] font-bold text-emerald-200">LIVE</span>
+            </div>
+          ) : null}
+
+          {section === 'private' && userId && privateView === 'list' && (
             <div className="flex min-h-0 flex-1 flex-col border-b border-white/[0.08] bg-[#0e121a] p-2.5">
               <div className="mb-2 flex gap-1.5">
                 <input value={friendName} onChange={(event) => setFriendName(event.target.value)} placeholder="Add friend by username" className="min-w-0 flex-1 rounded-md border border-white/10 bg-[#090d18] px-2 py-1.5 text-xs text-white" />
@@ -336,7 +391,7 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
               </div>
             </div>
           )}
-          {section === 'rps' ? null : section === 'private' && !userId ? (
+          {section === 'private' && !userId ? (
             <div className="bg-[#141824] px-3 py-8 text-center text-xs text-zinc-400">Sign in to add friends and send private messages.</div>
           ) : section === 'private' && directUserId ? (
             <>
@@ -379,33 +434,54 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
                 <button type="submit" disabled={loading || !input.trim()} className="rounded-md bg-[#2dd4ee] px-2.5 text-[#06131a] disabled:opacity-50"><Send className="h-3.5 w-3.5" /></button>
               </form>
             </>
+          ) : section === 'support' ? (
+            <div className="min-h-0 flex-1 overflow-y-auto bg-[#141824] p-2">
+              <SupportDesk embedded signedIn={Boolean(userId)} onSignIn={() => window.location.assign('/?auth=signin')} />
+            </div>
           ) : section === 'community' ? (
           <>
-            <div ref={communityMessagesRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-[#141824] p-3">
+            <div ref={communityMessagesRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[#11151e] p-3">
             {messages.length === 0 && (
               <div className="rounded-lg border border-[#2dd4ee]/20 bg-[#0d1724] px-3 py-3 text-center text-xs leading-relaxed text-zinc-300">
                 Welcome! Drop a quick hello and tell the community which signup bonus or cashback deal you’re looking at.
               </div>
             )}
             {messages.map((message) => (
-              <div key={message.id} onContextMenu={(event) => { event.preventDefault(); setContextUser({ name: message.displayName, x: event.clientX, y: event.clientY }); }} className={`rounded-lg bg-[#0e121a] px-2.5 py-2 ${mutedUsers.includes(message.displayName) ? 'opacity-40' : ''}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[10px] font-semibold text-[#8ad7f5]">{message.displayName}</div>
-                  <time dateTime={message.createdAt} className="text-[9px] text-zinc-500">{formatMessageTime(message.createdAt)}</time>
+              <div key={message.id} onContextMenu={(event) => { event.preventDefault(); setContextUser({ name: message.displayName, x: event.clientX, y: event.clientY }); }} className={`flex items-start gap-2.5 ${mutedUsers.includes(message.displayName) ? 'opacity-40' : ''}`}>
+                <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#252b37] text-xs font-extrabold text-cyan-100" aria-hidden="true">
+                  {message.displayName.replace(/^@/, '').slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="max-w-[65%] truncate text-[11px] font-bold text-white">{message.displayName}</span>
+                    <time dateTime={message.createdAt} className="text-[9px] text-slate-500">{formatEasternTime(message.createdAt)}</time>
+                  </div>
+                  <div className="mt-1 w-fit max-w-full rounded-xl rounded-tl-sm bg-[#1d222d] px-3 py-2 text-xs leading-relaxed text-slate-100">{renderChatContent(message.content)}</div>
                 </div>
-                <div className="mt-0.5 break-words text-xs leading-relaxed text-zinc-200">{message.content}</div>
               </div>
             ))}
             </div>
-            <form onSubmit={sendMessage} className="flex gap-2 border-t border-white/[0.08] bg-[#0e121a] p-2.5">
+            <form onSubmit={sendMessage} className="flex items-center gap-1.5 border-t border-white/[0.08] bg-[#10141c] p-2.5">
             <input
               value={input}
               onChange={(event) => setInput(event.target.value)}
               maxLength={280}
-              placeholder="Say hi — what are you comparing?"
-              className="min-w-0 flex-1 rounded-md border border-white/10 bg-[#090d18] px-2.5 py-2 text-xs text-white outline-none focus:border-[#2dd4ee]"
+              placeholder="Chat with the lobby..."
+              className="min-w-0 flex-1 !min-h-10 !rounded-lg !border-white/10 !bg-[#0a0e16] !px-3 !py-2 text-xs text-white outline-none focus:!border-cyan-300/50"
             />
-            <button type="submit" disabled={loading || !input.trim()} className="rounded-md bg-[#2dd4ee] px-2.5 text-[#06131a] disabled:opacity-50" aria-label="Send community message">
+            <div className="relative">
+              <button type="button" onClick={() => setEmojiPickerOpen((value) => !value)} className="rounded-md p-2 text-slate-400 hover:bg-white/10 hover:text-white" aria-label="Insert emoji" aria-expanded={emojiPickerOpen}>
+                <Smile className="h-4 w-4" aria-hidden="true" />
+              </button>
+              {emojiPickerOpen && (
+                <div className="absolute bottom-full right-0 mb-2 flex gap-1 rounded-lg border border-white/10 bg-[#1d222d] p-2 shadow-xl">
+                  {['😀', '😂', '👍', '🎉', '❤️'].map((emoji) => (
+                    <button key={emoji} type="button" onClick={() => { setInput((value) => `${value}${emoji}`); setEmojiPickerOpen(false); }} className="rounded p-1 text-lg hover:bg-white/10" aria-label={`Insert ${emoji}`}>{emoji}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button type="submit" disabled={loading || !input.trim()} className="min-h-9 rounded-lg bg-rose-600 px-3 text-xs font-extrabold text-white shadow-[0_0_14px_rgba(225,29,72,0.25)] transition hover:bg-rose-500 disabled:opacity-50" aria-label="Send community message">
               <Send className="h-3.5 w-3.5" />
             </button>
             </form>
@@ -414,9 +490,11 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
           ) : <div className="bg-[#141824] px-3 py-8 text-center text-xs text-zinc-500">Choose a friend to start a private conversation.</div>}
         </section>
       )}
-      {!open && !persistent && (
+      {!visible && (open || !persistent || (persistent && desktopDocked)) && (
         <button type="button" onClick={() => {
+          setChatDockOpen(true);
           setOpen(true);
+          setSection('community');
           requestAnimationFrame(() => scrollToLatest());
         }} className="retro-button focus-ring flex min-w-0 items-center justify-center gap-1.5 rounded-full border border-violet-400/30 bg-[#0d1724] px-3 py-3 text-xs font-medium text-zinc-200 shadow-xl hover:border-violet-300/50 hover:bg-[#1a1823] hover:text-[#edf6ff] sm:gap-2 sm:px-4 xl:hidden" aria-label={`Open community chat (${activeCount} active)`}>
           <MessageCircle className="h-4 w-4 text-[#2dd4ee]" />

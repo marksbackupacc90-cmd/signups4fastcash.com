@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Link2, LoaderCircle, Users, WalletCards } from 'lucide-react';
+import { formatEasternDate } from '../utils/time';
 
 interface ReferralSummary {
   referralCode: string;
@@ -234,7 +235,7 @@ export const ReferralDashboard: React.FC<ReferralDashboardProps> = ({ signedIn, 
                       <div>
                         <p className="text-xs font-bold text-white">{member.label}</p>
                         <p className="mt-1 text-[10px] text-zinc-500">
-                          Joined {new Date(member.createdAt).toLocaleDateString()} · {member.trackedSiteClicks} tracked site {member.trackedSiteClicks === 1 ? 'click' : 'clicks'}
+                          Joined {formatEasternDate(member.createdAt)} · {member.trackedSiteClicks} tracked site {member.trackedSiteClicks === 1 ? 'click' : 'clicks'}
                         </p>
                       </div>
                       <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${

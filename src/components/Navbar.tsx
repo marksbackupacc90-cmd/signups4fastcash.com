@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SfcCoinLogo } from './SfcCoinLogo';
 import { DEFAULT_SITE_SETTINGS, PlatformNotification, SiteSettings } from '../types';
-import { Bell, ChevronDown, ListChecks, MessageCircle, Search, Share2, ShieldCheck, Swords } from 'lucide-react';
+import { Bell, ChevronDown, ListChecks, MessageCircle, Search, Share2 } from 'lucide-react';
 import type { AppSection } from './AppSidebar';
+import { formatEasternDateTime } from '../utils/time';
 
 interface NavbarProps {
   adminSection: 'live' | 'blasts';
@@ -27,9 +28,14 @@ interface NavbarProps {
   shareCopied: boolean;
   onOpenFinder: () => void;
   onOpenNewsletter: () => void;
-  onOpenTrackingCheck: () => void;
   notifications: PlatformNotification[];
   onToggleNotificationRead: (notification: PlatformNotification) => void;
+}
+
+interface BalanceSummary {
+  cashBalance: number;
+  pointsBalance: number;
+  totalBalance: number;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -55,15 +61,61 @@ export const Navbar: React.FC<NavbarProps> = ({
   shareCopied,
   onOpenFinder,
   onOpenNewsletter,
-  onOpenTrackingCheck,
   notifications,
   onToggleNotificationRead,
 }) => {
   const settings = siteSettings || DEFAULT_SITE_SETTINGS;
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notificationMenuOpen, setNotificationMenuOpen] = useState(false);
+  const [balanceSummary, setBalanceSummary] = useState<BalanceSummary | null>(null);
+  const [balanceUnavailable, setBalanceUnavailable] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const notificationMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!userId) {
+      setBalanceSummary(null);
+      setBalanceUnavailable(false);
+      return;
+    }
+
+    let active = true;
+    let timer: number | undefined;
+    const loadBalance = async () => {
+      try {
+        const response = await fetch('/api/v1/rps/balance', { credentials: 'same-origin', cache: 'no-store' });
+        if (!response.ok) throw new Error('Balance request failed.');
+        const payload: unknown = await response.json();
+        if (typeof payload !== 'object' || payload === null
+          || !('cashBalance' in payload) || typeof payload.cashBalance !== 'number' || !Number.isFinite(payload.cashBalance)
+          || !('pointsBalance' in payload) || typeof payload.pointsBalance !== 'number' || !Number.isSafeInteger(payload.pointsBalance)
+          || !('totalBalance' in payload) || typeof payload.totalBalance !== 'number' || !Number.isFinite(payload.totalBalance)) {
+          throw new Error('Balance response was invalid.');
+        }
+        if (active) {
+          setBalanceSummary({
+            cashBalance: payload.cashBalance,
+            pointsBalance: payload.pointsBalance,
+            totalBalance: payload.totalBalance,
+          });
+          setBalanceUnavailable(false);
+        }
+      } catch {
+        if (active) {
+          setBalanceSummary(null);
+          setBalanceUnavailable(true);
+        }
+      } finally {
+        if (active) timer = window.setTimeout(() => void loadBalance(), 30_000);
+      }
+    };
+
+    void loadBalance();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [userId]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -124,7 +176,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             }}
             placeholder="Search offers"
             aria-label="Search offers"
-            className="h-9 w-full rounded-lg border border-white/10 bg-[#080c13] pl-9 pr-3 text-xs text-white outline-none placeholder:text-zinc-500 focus:border-cyan-200/40"
+            className="h-9 w-full rounded-lg border border-white/10 bg-[#080c13] !pl-10 !pr-3 text-xs text-white outline-none placeholder:text-zinc-500 focus:border-cyan-200/40"
           />
         </label>
 
@@ -142,18 +194,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             Offers
           </button>
           <button
-            type="button"
-            onClick={() => setActiveTab('games')}
-            className={`retro-button focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-md border px-4 py-2 text-xs font-medium transition-all ${
-              activeTab === 'games'
-                ? 'border-[#2dd4ee]/60 bg-[#2dd4ee] text-[#06131a] font-semibold'
-                : 'border-white/15 text-zinc-200 hover:bg-[#141824] hover:text-white'
-            }`}
-          >
-            <Swords className="h-3.5 w-3.5" aria-hidden="true" />
-            RPS
-          </button>
-          <button
             id="nav-my-offers"
             type="button"
             onClick={onOpenMyOffers}
@@ -164,17 +204,25 @@ export const Navbar: React.FC<NavbarProps> = ({
             My Offers
             {activeOfferCount > 0 && <span className="rounded-full bg-cyan-300 px-1.5 py-0.5 text-[11px] font-black text-[#071016]">{activeOfferCount}</span>}
           </button>
-          <button
-            type="button"
-            onClick={onOpenTrackingCheck}
-            className="retro-button focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-md border border-cyan-300/25 px-3 py-2 text-xs font-medium text-cyan-100 transition-all hover:bg-cyan-300/10 hover:text-white"
-          >
-            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            Tracking check
-          </button>
         </nav>
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {userId && (
+            <div
+              className="hidden rounded-lg border border-emerald-300/20 bg-emerald-300/[0.06] px-2.5 py-1 text-right sm:block"
+              title={balanceSummary
+                ? `${new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(balanceSummary.cashBalance)} cash and ${balanceSummary.pointsBalance.toLocaleString()} points`
+                : balanceUnavailable ? 'Your balance is temporarily unavailable.' : 'Loading your balance.'}
+              aria-live="polite"
+            >
+              <span className="block text-[9px] font-bold uppercase tracking-wider text-emerald-100/70">Total balance</span>
+              <span className="text-xs font-extrabold tabular-nums text-emerald-100">
+                {balanceSummary
+                  ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(balanceSummary.totalBalance)
+                  : balanceUnavailable ? 'Unavailable' : '…'}
+              </span>
+            </div>
+          )}
           <button
             type="button"
             data-community-chat-trigger
@@ -227,7 +275,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-semibold text-white">{notification.title}</p>
                             <p className="mt-1 text-xs leading-relaxed text-zinc-300">{notification.message}</p>
-                            <p className="mt-1.5 text-[10px] text-zinc-500">{new Date(notification.created_at).toLocaleString()}</p>
+                            <p className="mt-1.5 text-[10px] text-zinc-500">{formatEasternDateTime(notification.created_at)}</p>
                           </div>
                           <button
                             type="button"

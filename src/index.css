@@ -293,19 +293,16 @@ select[aria-invalid="true"]:focus {
 }
 
 @media (min-width: 1280px) {
-  .retro-desktop,
   .rewards-dashboard {
     padding-right: 340px;
   }
 
-  .retro-desktop > header,
   .rewards-dashboard > header {
     right: 340px;
   }
 }
 
 @media (max-width: 1279px) {
-  .retro-desktop,
   .rewards-dashboard {
     padding-right: 0;
   }

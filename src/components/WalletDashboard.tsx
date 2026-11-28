@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDownToLine, LoaderCircle, WalletCards } from 'lucide-react';
+import { formatEasternDate } from '../utils/time';
 
 interface PayoutRequest {
   id: string;
@@ -134,7 +135,7 @@ export const WalletDashboard: React.FC<WalletDashboardProps> = ({ signedIn, payp
                   <li key={request.id} className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
                     <div>
                       <p className="text-sm font-semibold text-white">{money(request.points / wallet.pointsPerDollar)}</p>
-                      <p className="mt-1 text-[11px] text-zinc-500">{new Date(request.createdAt).toLocaleDateString()}</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">{formatEasternDate(request.createdAt)}</p>
                     </div>
                     <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold capitalize ${request.status === 'paid' ? 'bg-emerald-300/10 text-emerald-200' : request.status === 'rejected' ? 'bg-rose-300/10 text-rose-200' : 'bg-amber-300/10 text-amber-100'}`}>{request.status}</span>
                   </li>

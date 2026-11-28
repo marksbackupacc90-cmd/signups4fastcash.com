@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, DollarSign, Flag, KeyRound, Mail, MousePointerClick, Send, ShieldCheck, Store } from 'lucide-react';
+import { formatEasternDate, formatEasternDateTime } from '../utils/time';
 import { Offer, NewsletterSubscriber, EmailBlastLog, SiteSettings } from '../types';
 import type { OfferActivity, OfferActivitySinceReport } from '../types';
 import { AdminOffersPage } from './AdminOffersPage';
@@ -546,7 +547,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
                 {activityReport && (
                   <p className="mt-1 text-[10px] text-zinc-600">
-                    Checked through {new Date(activityReport.to).toLocaleString()}
+                    Checked through {formatEasternDateTime(activityReport.to)}
                   </p>
                 )}
               </>
@@ -588,7 +589,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </div>
                   <p className="mt-3 text-[10px] leading-relaxed text-zinc-500">
-                    Page-view history before {new Date(aggregateTotals.pageViewsSince).toLocaleDateString()} may be incomplete because page-view tracking was previously disabled. The owner-only analytics reset clears both totals.
+                    Page-view history before {formatEasternDate(aggregateTotals.pageViewsSince)} may be incomplete because page-view tracking was previously disabled. The owner-only analytics reset clears both totals.
                   </p>
                 </>
               ) : null}
@@ -682,13 +683,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                         {item.clickCount > 0 && (
                                             <div className="text-[10px] text-cyan-100/80">
                                               {item.clickCount} tracked site {item.clickCount === 1 ? 'click' : 'clicks'}
-                                              {item.lastClickedAt ? ` · last ${new Date(item.lastClickedAt).toLocaleString()}` : ''}
+                                              {item.lastClickedAt ? ` · last ${formatEasternDateTime(item.lastClickedAt)}` : ''}
                                             </div>
                                         )}
                                         {!item.currentlySaved && <span className="ml-1 text-zinc-500">(removed from My Offers)</span>}
                                         {item.reportedCompletedAt && (
                                           <div className="text-[10px] text-zinc-500">
-                                            Completion reported {new Date(item.reportedCompletedAt).toLocaleString()}
+                                            Completion reported {formatEasternDateTime(item.reportedCompletedAt)}
                                           </div>
                                         )}
                                       </li>
@@ -708,7 +709,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 {entry.status}
                               </span>
                             </td>
-                            <td className="px-3 py-2.5">{new Date(entry.createdAt).toLocaleString()}</td>
+                            <td className="px-3 py-2.5">{formatEasternDateTime(entry.createdAt)}</td>
                             <td className="px-3 py-2.5">
                               {entry.status === 'pending' ? (
                                 <div className="min-w-60 space-y-2">
@@ -820,7 +821,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           {report.issue === 'expired' ? 'Appears expired' : report.issue === 'broken-link' ? 'Broken link' : 'Incorrect terms'}
                         </span>
                       </div>
-                      <p className="mt-1 text-[11px] text-zinc-500">{new Date(report.reportedAt).toLocaleString()}</p>
+                      <p className="mt-1 text-[11px] text-zinc-500">{formatEasternDateTime(report.reportedAt)}</p>
                       <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-300">
                         {report.description || 'No additional details provided.'}
                       </p>
@@ -886,7 +887,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         {message.status === 'new' && <span className="rounded-full bg-amber-300 px-2 py-0.5 text-[10px] font-black uppercase text-[#17120a]">New</span>}
-                        <time dateTime={message.createdAt} className="text-[11px] text-zinc-500">{new Date(message.createdAt).toLocaleString()}</time>
+                        <time dateTime={message.createdAt} className="text-[11px] text-zinc-500">{formatEasternDateTime(message.createdAt)}</time>
                       </div>
                       <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-200">{message.message}</p>
                       {message.email && (
@@ -975,7 +976,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <tr key={subscriber.id} className="text-zinc-200">
                           <td className="max-w-72 break-all px-4 py-3">{subscriber.email}</td>
                           <td className="px-4 py-3 capitalize">{subscriber.frequency}</td>
-                          <td className="px-4 py-3 text-zinc-300">{new Date(subscriber.subscribedAt).toLocaleDateString()}</td>
+                          <td className="px-4 py-3 text-zinc-300">{formatEasternDate(subscriber.subscribedAt)}</td>
                         </tr>
                       ))}
                     </tbody>

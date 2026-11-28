@@ -286,7 +286,7 @@ export const RewardsDashboard: React.FC = () => {
         <Home className="h-4 w-4 shrink-0" aria-hidden="true" />
         Earn Dashboard
       </button>
-      <button type="button" onClick={() => { setDashboardView('earn'); setMobileNavOpen(false); window.dispatchEvent(new CustomEvent('s4fc-open-rps')); }} className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-transparent px-3 text-left text-sm font-medium text-slate-300 transition hover:bg-violet-300/[0.08] hover:text-violet-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-accent">
+      <button type="button" onClick={() => { setDashboardView('arena'); setMobileNavOpen(false); }} aria-current={dashboardView === 'arena' ? 'page' : undefined} className={`flex min-h-11 w-full items-center gap-3 rounded-xl border px-3 text-left text-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-accent ${dashboardView === 'arena' ? 'border-violet-300/20 bg-violet-300/[0.08] font-semibold text-violet-100' : 'border-transparent font-medium text-slate-300 hover:bg-violet-300/[0.08] hover:text-violet-100'}`}>
         <Swords className="h-4 w-4 shrink-0 text-violet-300" aria-hidden="true" />
         PvP Arena
       </button>

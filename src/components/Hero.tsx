@@ -79,7 +79,7 @@ export const Hero: React.FC<HeroProps> = ({
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   {settings.heroBadge || 'Easiest ways to make money online'}
                 </span>
-                <h1 className="mt-5 text-4xl font-extrabold leading-[1.05] tracking-tight text-white sm:text-5xl lg:text-6xl">
+                <h1 className="mt-5 text-3xl font-extrabold leading-[1.05] tracking-tight text-white sm:text-4xl lg:text-5xl">
                   {settings.mainHeadline}
                 </h1>
                 <p className="mt-5 max-w-2xl text-base leading-relaxed text-zinc-300 sm:text-lg">
